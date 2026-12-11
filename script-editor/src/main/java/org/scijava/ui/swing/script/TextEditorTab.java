@@ -62,6 +62,7 @@ import com.formdev.flatlaf.util.UIScale;
 import org.fife.ui.rsyntaxtextarea.ErrorStrip;
 import org.fife.ui.rsyntaxtextarea.Style;
 import org.fife.ui.rsyntaxtextarea.Token;
+import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import org.scijava.ui.swing.script.TextEditor.Executer;
 
 /**
@@ -342,6 +343,8 @@ public class TextEditorTab extends GuiUtils.StickySplitPane {
 		editorPane.setBookmarkListener(textEditor::bookmarksChanged);
 		editorPane.addPropertyChangeListener(EditorPane.CODE_ASSIST_PROPERTY, evt -> textEditor.codeAssistChanged(
 				this, (CodeAssistStatus) evt.getOldValue(), (CodeAssistStatus) evt.getNewValue()));
+		editorPane.addPropertyChangeListener(EditorPane.SERVER_STATUS_PROPERTY, evt -> textEditor.serverStatusChanged(
+				this, (LanguageServerStatus) evt.getOldValue(), (LanguageServerStatus) evt.getNewValue()));
 		super.setLeftComponent(holder);
 		super.setRightComponent(screenAndPromptSplit);
 		GuiUtils.installSplitHandle(bar, this); // no divider in the "below" layout: the toolbar is the handle

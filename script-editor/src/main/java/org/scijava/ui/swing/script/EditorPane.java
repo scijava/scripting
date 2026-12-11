@@ -52,6 +52,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -101,7 +102,7 @@ import org.scijava.ui.swing.script.vim.VimHandler;
 import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.ScriptSession;
 import org.scijava.ui.swing.script.autocompletion.LanguageServerLanguageSupport;
-import org.scijava.ui.swing.script.autocompletion.ServerHealthListener;
+import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import org.scijava.util.FileUtils;
 
 /**
@@ -134,6 +135,8 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	private String supportStatus;
 	/** What code intelligence this pane has, for the status bar. */
 	private volatile CodeAssistStatus codeAssist;
+	/** The status of this pane's language server, if any; or null. */
+	private volatile LanguageServerStatus serverStatus;
 	/** The completion support currently installed on this pane, if any. */
 	private LanguageSupport installedSupport;
 	private final ErrorParser errorHighlighter;
@@ -789,6 +792,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			installedSupport.uninstall(this);
 			installedSupport = null;
 		}
+		setServerStatus(null);
 	}
 
 	/**
@@ -882,7 +886,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 					languageServerService, served), log, this::getFile);
 			serverSupport.setHoverEnabled(hoverEnabled);
 			serverSupport.setDiagnosticsEnabled(diagnosticsEnabled);
-			serverSupport.setHealthListener(healthListener(serverSupport));
+			serverSupport.setServerStatusListener(statusListener(serverSupport));
 			support = serverSupport;
 			backend = CodeAssistStatus.Backend.SERVER;
 		}
@@ -1200,6 +1204,8 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	public static final String VIM_PREFS = "script.editor.Vim";
 	/** Property fired as the code intelligence status changes. */
 	static final String CODE_ASSIST_PROPERTY = "codeAssistStatus";
+	/** Property fired as the language server's status changes. */
+	static final String SERVER_STATUS_PROPERTY = "serverStatus";
 	public static final String FOLDERS_PREFS = "script.editor.folders";
 	public static final int DEFAULT_TAB_SIZE = 4;
 	public static final String DEFAULT_THEME = "default";
@@ -1318,33 +1324,30 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	}
 
 	/**
-	 * Hears the servers of the given support, while it is the one installed:
-	 * their failures (and recoveries) become this pane's status.
+	 * The status of this pane's language server (e.g. starting, busy, failed),
+	 * or null if it has none.
 	 */
-	private ServerHealthListener healthListener(final LanguageSupport mine) {
-		return new ServerHealthListener() {
+	LanguageServerStatus getServerStatus() {
+		return serverStatus;
+	}
 
-			@Override
-			public void failed(final String what, final Throwable cause) {
-				SwingUtilities.invokeLater(() -> {
-					final CodeAssistStatus s = codeAssist;
-					if (installedSupport == mine && s != null) setCodeAssist(s.failed(
-						what, cause));
-				});
-			}
+	/** Shows a new server status, firing a {@code serverStatus} change. */
+	private void setServerStatus(final LanguageServerStatus status) {
+		final LanguageServerStatus old = serverStatus;
+		serverStatus = status;
+		firePropertyChange(SERVER_STATUS_PROPERTY, old, status);
+	}
 
-			@Override
-			public void answered() {
-				// NB: Cheap check first, as this is heard with each completion.
-				final CodeAssistStatus now = codeAssist;
-				if (now == null || now.failure == null) return;
-				SwingUtilities.invokeLater(() -> {
-					final CodeAssistStatus s = codeAssist;
-					if (installedSupport == mine && s != null) setCodeAssist(s
-						.recovered());
-				});
-			}
-		};
+	/**
+	 * Hears the servers of the given support, while it is the one installed:
+	 * their status becomes this pane's server status.
+	 */
+	private Consumer<LanguageServerStatus> statusListener(
+		final LanguageSupport mine)
+	{
+		return status -> SwingUtilities.invokeLater(() -> {
+			if (installedSupport == mine) setServerStatus(status);
+		});
 	}
 
 	void openLinkInBrowser(String link) {

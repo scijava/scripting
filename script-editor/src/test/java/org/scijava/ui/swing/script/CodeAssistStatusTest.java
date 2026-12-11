@@ -36,6 +36,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Arrays;
 import java.util.Map;
 
 import javax.script.ScriptEngine;
@@ -48,12 +49,15 @@ import org.scijava.Context;
 import org.scijava.lsp.Environment;
 import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.ScriptDialect;
+import org.scijava.lsp.ConnectionStatus;
+import org.scijava.lsp.WorkDoneProgress;
 import org.scijava.plugin.PluginService;
 import org.scijava.script.AbstractScriptLanguage;
 import org.scijava.script.ScriptLanguage;
 import org.scijava.service.AbstractService;
 import org.scijava.ui.swing.script.CodeAssistStatus.Backend;
 import org.scijava.ui.swing.script.CodeAssistStatus.Level;
+import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 
 /**
  * Tests {@link CodeAssistStatus}: that each way of being (half-)installed is
@@ -119,15 +123,91 @@ public class CodeAssistStatusTest {
 			Backend.SERVER, null, true, false, s);
 		assertEquals(Level.OK, status.level);
 
-		final CodeAssistStatus failed = status.failed("Code completion",
-			new IllegalStateException("boom"));
-		assertEquals(Level.ERROR, failed.level);
-		assertNotNull(failed.failure);
-		assertTrue(failed.report().contains("boom"));
-		final CodeAssistStatus recovered = failed.recovered();
-		assertEquals(Level.OK, recovered.level);
-		assertNull(recovered.failure);
-		assertSame(status, status.recovered());
+	}
+
+	/**
+	 * Tests what a language server's status adds to how the language is set up:
+	 * busy as it starts or works (the support still OK), OK once running, an
+	 * error (with why) once failed.
+	 */
+	@Test
+	public void testServerStatus() {
+		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
+			DIALECT, true, null), plugins, GROOVY);
+		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
+			Backend.SERVER, null, true, false, s);
+		assertFalse(status.isBusy(null));
+		assertEquals(Level.OK, status.level(null));
+
+		final LanguageServerStatus starting = server(ConnectionStatus.INITIALIZING);
+		assertTrue(status.isBusy(starting));
+		assertEquals(Level.OK, status.level(starting));
+		assertTrue(status.summary(starting).contains(
+			"starting the language server"));
+
+		final LanguageServerStatus building = server(ConnectionStatus.INITIALIZING, task(
+			"1", "Starting python language server", "Solving", 40));
+		assertTrue(status.isBusy(building));
+		assertTrue(status.summary(building), status.summary(building).contains(
+			"Starting python language server: Solving (40%)"));
+
+		final LanguageServerStatus running = server(ConnectionStatus.CONNECTED);
+		assertFalse(status.isBusy(running));
+		assertEquals(Level.OK, status.level(running));
+		assertNull(status.failure(running));
+
+		final LanguageServerStatus working = server(ConnectionStatus.CONNECTED, task("a",
+			"Writing Java stubs", "ij", null), task("b", "Indexing", null, null));
+		assertTrue(status.isBusy(working));
+		assertEquals(Level.OK, status.level(working));
+		assertTrue(status.summary(working), status.summary(working).contains(
+			"2 tasks"));
+		assertEquals(Arrays.asList("Writing Java stubs: ij", "Indexing"), status
+			.tasks(working));
+		assertTrue(status.report(working).contains("Writing Java stubs: ij"));
+		// NB: Without the server's status, only how it is set up.
+		assertFalse(status.report().contains("Writing Java stubs"));
+
+		// NB: Failed, even if still doing something: an error, not busy.
+		final IllegalStateException boom = new IllegalStateException("boom");
+		final LanguageServerStatus failed = server(ConnectionStatus.failed(boom), task("a",
+			"Writing Java stubs", null, null));
+		assertEquals(Level.ERROR, status.level(failed));
+		assertFalse(status.isBusy(failed));
+		assertSame(boom, status.failure(failed));
+		assertTrue(status.report(failed).contains("boom"));
+		// NB: How it is set up is unchanged.
+		assertEquals(Level.OK, status.level);
+	}
+
+	/**
+	 * Tests that a language server's status leaves alone a level not of a
+	 * working language server: e.g. completion turned off.
+	 */
+	@Test
+	public void testServerStatusWhenOff() {
+		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
+			DIALECT, true, null), plugins, GROOVY);
+		final CodeAssistStatus off = CodeAssistStatus.of("Groovy", Backend.SERVER,
+			null, false, false, s);
+		assertEquals(Level.OFF, off.level);
+		final LanguageServerStatus starting = server(ConnectionStatus.INITIALIZING);
+		assertEquals(Level.OFF, off.level(starting));
+		assertFalse(off.isBusy(starting));
+		assertEquals(Level.OFF, off.level(server(ConnectionStatus.failed(
+			new IllegalStateException()))));
+	}
+
+	private static LanguageServerStatus server(
+		final ConnectionStatus connection, final WorkDoneProgress... tasks)
+	{
+		return new LanguageServerStatus(connection, Arrays.asList(tasks));
+	}
+
+	private static WorkDoneProgress task(final String id, final String title,
+		final String message, final Integer percentage)
+	{
+		return new WorkDoneProgress(id, title, message, percentage);
 	}
 
 	@Test

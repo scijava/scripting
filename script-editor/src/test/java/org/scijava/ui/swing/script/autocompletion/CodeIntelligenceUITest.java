@@ -31,6 +31,7 @@
 package org.scijava.ui.swing.script.autocompletion;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -38,12 +39,17 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import javax.swing.SwingUtilities;
 
 import org.eclipse.lsp4j.CompletionList;
 import org.eclipse.lsp4j.Hover;
+import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.MarkupKind;
 import org.fife.ui.rsyntaxtextarea.RSyntaxDocument;
@@ -52,6 +58,7 @@ import org.fife.ui.rsyntaxtextarea.parser.ParseResult;
 import org.fife.ui.rsyntaxtextarea.parser.ParserNotice;
 import org.junit.Test;
 import org.scijava.lsp.Environment;
+import org.scijava.lsp.ConnectionStatus;
 import org.scijava.lsp.jvm.AbstractInProcessLanguageServer;
 
 /**
@@ -131,6 +138,105 @@ public class CodeIntelligenceUITest {
 		assertEquals(10, notice.getOffset());
 		assertEquals(2, notice.getLength());
 		assertEquals(ParserNotice.Level.ERROR, notice.getLevel());
+	}
+
+	/**
+	 * Tests that a support installed in a text area passes on its server's
+	 * status: starting (busy) until the server is initialized, then running.
+	 */
+	@Test
+	public void testServerStatus() throws Exception {
+		final CompletableFuture<InitializeResult> ready = new CompletableFuture<>();
+		final FakeServer server = new FakeServer() {
+
+			@Override
+			public CompletableFuture<InitializeResult> initialize(
+				final InitializeParams params)
+			{
+				return ready.thenCompose(r -> super.initialize(params));
+			}
+		};
+		final List<LanguageServerStatus> heard = new CopyOnWriteArrayList<>();
+		final LanguageServerLanguageSupport support =
+			new LanguageServerLanguageSupport(() -> FakeServers.session(server), null,
+				() -> null);
+		support.setServerStatusListener(heard::add);
+		final RSyntaxTextArea[] area = { null };
+		SwingUtilities.invokeAndWait(() -> {
+			area[0] = new RSyntaxTextArea("x = 1");
+			support.install(area[0]);
+		});
+		waitFor(() -> !heard.isEmpty() && last(heard)
+			.connection() == ConnectionStatus.INITIALIZING);
+		assertTrue(last(heard).isBusy());
+		ready.complete(null);
+		waitFor(() -> last(heard).connection() == ConnectionStatus.CONNECTED);
+		assertFalse(last(heard).isBusy());
+		SwingUtilities.invokeAndWait(() -> support.uninstall(area[0]));
+	}
+
+	/**
+	 * Tests that uninstalling a support whose server is still starting does not
+	 * wait for it (e.g. holding up the UI); that the server is told to exit
+	 * once it has started; and that nothing the session says after is heard.
+	 */
+	@Test
+	public void testUninstallWhileStarting() throws Exception {
+		final CompletableFuture<InitializeResult> ready = new CompletableFuture<>();
+		final CompletableFuture<Void> exited = new CompletableFuture<>();
+		final FakeServer server = new FakeServer() {
+
+			@Override
+			public CompletableFuture<InitializeResult> initialize(
+				final InitializeParams params)
+			{
+				return ready.thenCompose(r -> super.initialize(params));
+			}
+
+			@Override
+			public void exit() {
+				exited.complete(null);
+				super.exit();
+			}
+		};
+		final List<LanguageServerStatus> heard = new CopyOnWriteArrayList<>();
+		final LanguageServerLanguageSupport support =
+			new LanguageServerLanguageSupport(() -> FakeServers.session(server), null,
+				() -> null);
+		support.setServerStatusListener(heard::add);
+		final RSyntaxTextArea[] area = { null };
+		SwingUtilities.invokeAndWait(() -> {
+			area[0] = new RSyntaxTextArea("x = 1");
+			support.install(area[0]);
+		});
+		waitFor(() -> !heard.isEmpty() && last(heard)
+			.connection() == ConnectionStatus.INITIALIZING);
+
+		final long before = System.nanoTime();
+		SwingUtilities.invokeAndWait(() -> support.uninstall(area[0]));
+		final long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before);
+		assertTrue("uninstall took " + took + " ms", took < 1000);
+
+		final int count = heard.size();
+		// NB: The server is stopped once it has started.
+		ready.complete(null);
+		exited.get(10, TimeUnit.SECONDS);
+		assertEquals(count, heard.size());
+	}
+
+	private static <T> T last(final List<T> list) {
+		return list.get(list.size() - 1);
+	}
+
+	private static void waitFor(final BooleanSupplier condition)
+		throws InterruptedException
+	{
+		final long deadline = System.currentTimeMillis() + 10_000;
+		while (!condition.getAsBoolean()) {
+			if (System.currentTimeMillis() > deadline) throw new AssertionError(
+				"Timed out");
+			Thread.sleep(10);
+		}
 	}
 
 	@Test

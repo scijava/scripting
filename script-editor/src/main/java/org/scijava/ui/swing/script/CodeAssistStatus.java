@@ -32,16 +32,17 @@ package org.scijava.ui.swing.script;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.URL;
-import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 import org.scijava.InstantiableException;
+import org.scijava.lsp.ConnectionStatus;
 import org.scijava.lsp.LanguageServerPlugin;
 import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.ScriptDialect;
+import org.scijava.lsp.WorkDoneProgress;
+import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import org.scijava.plugin.PluginInfo;
 import org.scijava.plugin.PluginService;
 import org.scijava.plugin.SciJavaPlugin;
@@ -106,19 +107,6 @@ final class CodeAssistStatus {
 		}
 	}
 
-	/** The last failure of a language server, as seen while editing. */
-	static final class Failure {
-
-		final String what;
-		final Throwable cause;
-		final LocalTime time = LocalTime.now();
-
-		Failure(final String what, final Throwable cause) {
-			this.what = what;
-			this.cause = cause;
-		}
-	}
-
 	/**
 	 * Whether language servers can serve a script language: its dialect, the
 	 * server plugin for the dialect's output language, and any such plugins that
@@ -152,9 +140,8 @@ final class CodeAssistStatus {
 		}
 	}
 
+	/** How well the language is supported, as set up. */
 	final Level level;
-	/** The level before any failure: what {@link #recovered()} goes back to. */
-	private final Level configured;
 	final Backend backend;
 	final String languageName;
 	/** The class of the installed support, if any. */
@@ -162,22 +149,18 @@ final class CodeAssistStatus {
 	final boolean enabled;
 	final boolean keyless;
 	final Servers servers;
-	final Failure failure;
 
-	private CodeAssistStatus(final Level level, final Level configured,
-		final Backend backend, final String languageName,
-		final String supportClass, final boolean enabled, final boolean keyless,
-		final Servers servers, final Failure failure)
+	private CodeAssistStatus(final Level level, final Backend backend,
+		final String languageName, final String supportClass,
+		final boolean enabled, final boolean keyless, final Servers servers)
 	{
 		this.level = level;
-		this.configured = configured;
 		this.backend = backend;
 		this.languageName = languageName;
 		this.supportClass = supportClass;
 		this.enabled = enabled;
 		this.keyless = keyless;
 		this.servers = servers;
-		this.failure = failure;
 	}
 
 	/**
@@ -198,23 +181,58 @@ final class CodeAssistStatus {
 			Level.OK;
 		else if (backend == Backend.NONE) level = Level.NONE;
 		else level = Level.LIMITED;
-		return new CodeAssistStatus(level, level, backend, languageName,
-			support == null ? null : support.getClass().getName(), enabled, keyless,
-			servers, null);
+		return new CodeAssistStatus(level, backend, languageName, support == null
+			? null : support.getClass().getName(), enabled, keyless, servers);
 	}
 
-	/** This status, after a language server failed. */
-	CodeAssistStatus failed(final String what, final Throwable cause) {
-		return new CodeAssistStatus(Level.ERROR, configured, backend,
-			languageName, supportClass, enabled, keyless, servers, new Failure(what,
-				cause));
+	// -- With a language server's status --
+	//
+	// NB: The methods below take the status of the editor's language server,
+	// which changes far more often than how the language is set up (e.g. as
+	// the server reports progress), so it is not kept here. A server's status
+	// matters only to a language server set up correctly, with completion on.
+
+	/**
+	 * How well the language is supported, given its language server's status
+	 * (or null): as set up, unless the server failed.
+	 */
+	Level level(final LanguageServerStatus server) {
+		return failure(server) != null ? Level.ERROR : level;
 	}
 
-	/** This status, as before any failure of its language server. */
-	CodeAssistStatus recovered() {
-		if (failure == null) return this;
-		return new CodeAssistStatus(configured, configured, backend, languageName,
-			supportClass, enabled, keyless, servers, null);
+	/**
+	 * Why the language server failed, if its status (or null) says it did;
+	 * otherwise null.
+	 */
+	Throwable failure(final LanguageServerStatus server) {
+		final LanguageServerStatus s = relevant(server);
+		return s == null ? null : s.connection().failure().orElse(null);
+	}
+
+	/**
+	 * Whether the language server is starting, or doing something, as its
+	 * status (or null) says.
+	 */
+	boolean isBusy(final LanguageServerStatus server) {
+		final LanguageServerStatus s = relevant(server);
+		return s != null && s.connection().state() != ConnectionStatus.State.FAILED &&
+			s.isBusy();
+	}
+
+	/** What the language server is doing, one line each (e.g. for a tooltip). */
+	List<String> tasks(final LanguageServerStatus server) {
+		final List<String> lines = new ArrayList<>();
+		final LanguageServerStatus s = relevant(server);
+		if (s != null) {
+			for (final WorkDoneProgress t : s.progress())
+				lines.add(t.toString());
+		}
+		return lines;
+	}
+
+	/** The server's status if it matters here; otherwise null. */
+	private LanguageServerStatus relevant(final LanguageServerStatus server) {
+		return backend == Backend.SERVER && level == Level.OK ? server : null;
 	}
 
 	/**
@@ -348,9 +366,19 @@ final class CodeAssistStatus {
 
 	// -- Presentation --
 
-	/** One line, for the tooltip of the status bar. */
+	/** One line, for the tooltip of the status bar: how it is set up. */
 	String summary() {
-		switch (level) {
+		return summary(null);
+	}
+
+	/**
+	 * One line, for the tooltip of the status bar: how it is set up, and what
+	 * the language server (whose status this is, or null) is doing.
+	 */
+	String summary(final LanguageServerStatus server) {
+		if (isBusy(server)) return languageName + " code intelligence: " + busy(
+			server);
+		switch (level(server)) {
 			case OK:
 				return languageName + " code intelligence: " + backend.label +
 					(backend == Backend.SERVER && servers.output != null ? " ('" +
@@ -363,27 +391,54 @@ final class CodeAssistStatus {
 			case OFF:
 				return "Code completion is turned off (Options > Enable Autocompletion)";
 			default:
-				return failure != null ? "Language server problem: " + failure.what +
-					" failed" : languageName +
-						" code intelligence is not set up correctly";
+				return failure(server) != null
+					? "Language server problem: starting the language server failed"
+					: languageName + " code intelligence is not set up correctly";
 		}
+	}
+
+	/** What the busy language server is doing, briefly. */
+	private String busy(final LanguageServerStatus server) {
+		final List<String> tasks = tasks(server);
+		if (tasks.isEmpty()) return "starting the language server...";
+		if (tasks.size() == 1) return tasks.get(0) + "...";
+		return tasks.size() + " tasks in progress...";
 	}
 
 	/** The full report, as HTML: what is installed, what is not, and why. */
 	String report() {
+		return report(null);
+	}
+
+	/**
+	 * The full report, as HTML: what is installed, what is not, and why; and
+	 * what the language server (whose status this is, or null) is doing.
+	 */
+	String report(final LanguageServerStatus server) {
 		final StringBuilder sb = new StringBuilder("<html><body>");
-		sb.append("<h2>").append(esc(summary())).append("</h2>");
+		sb.append("<h2>").append(esc(summary(server))).append("</h2>");
 		sb.append("<p><b>Active support:</b> ").append(esc(backend.label));
 		if (supportClass != null) sb.append(" <small>(").append(esc(
 			supportClass)).append(")</small>");
 		sb.append("<br><b>Completion:</b> ").append(enabled ? keyless
 			? "on, Ctrl+Space or as you type" : "on, Ctrl+Space"
 			: "off (Options &gt; Enable Autocompletion)").append("</p>");
+		if (relevant(server) != null) {
+			sb.append("<h3>Language server</h3><p><b>Connection:</b> ").append(esc(
+				server.connection().state().toString().toLowerCase())).append("</p>");
+			final List<String> tasks = tasks(server);
+			if (!tasks.isEmpty()) {
+				sb.append("<p><b>In progress:</b></p><ul>");
+				for (final String t : tasks)
+					sb.append("<li>").append(esc(t)).append("</li>");
+				sb.append("</ul>");
+			}
+		}
+		final Throwable failure = failure(server);
 		if (failure != null) {
-			sb.append("<h3>Last language server failure</h3><p>").append(esc(
-				failure.what)).append(" failed at ").append(failure.time.format(
-					DateTimeFormatter.ofPattern("HH:mm:ss"))).append(":</p><pre>")
-				.append(esc(trace(failure.cause))).append("</pre>");
+			sb.append("<h3>Language server failure</h3><p>Starting the language " +
+				"server failed:</p><pre>").append(esc(trace(failure))).append(
+					"</pre>");
 		}
 		if (backend == Backend.PLUGIN) {
 			sb.append("<p>A language support plugin handles this language: " +

@@ -137,6 +137,7 @@ import org.fife.ui.rtextarea.RTextAreaEditorKit.SetWritableAction;
 import org.scijava.Context;
 import org.scijava.app.AppService;
 import org.scijava.batch.BatchService;
+import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.command.CommandService;
 import org.scijava.event.ContextDisposingEvent;
@@ -384,6 +385,10 @@ public class TextEditor extends JFrame implements ActionListener,
 	// Debounced: dividers and resizing fire many events per gesture, edits one per key
 	private final Timer layoutSaveTimer = new Timer(300, e -> saveWindowSizeToPrefs());
 	private final Timer titleTimer = new Timer(200, e -> setTitle());
+	/** Turns the code intelligence spinner, while the active editor's servers are busy. */
+	private final Timer assistSpinTimer = new Timer(80, e -> {
+		if (statusAssist != null) statusAssist.repaint();
+	});
 	{
 		layoutSaveTimer.setRepeats(false);
 		titleTimer.setRepeats(false);
@@ -2396,34 +2401,63 @@ public class TextEditor extends JFrame implements ActionListener,
 		if (c != null) statusVim.setForeground(c);
 	}
 
-	/** Shows the code intelligence status of the active editor (hidden if no language) */
-	private void syncCodeAssist(final CodeAssistStatus status) {
+	/**
+	 * Shows the code intelligence status of the active editor (hidden if no
+	 * language), with what its language server (whose status this is, or null)
+	 * is doing.
+	 */
+	private void syncCodeAssist(final CodeAssistStatus status, final LanguageServerStatus server) {
 		if (statusAssist == null) return;
 		statusAssist.setVisible(status != null);
+		// NB: A busy status spins: its icon turns as it is repainted.
+		if (status != null && status.isBusy(server)) assistSpinTimer.start();
+		else assistSpinTimer.stop();
 		if (status == null) return;
-		statusAssist.setIcon(Icons.codeAssist(status.level));
-		statusAssist.setToolTipText("<html>" + escapeHtml(status.summary()) + "<br><small>Click for details</small>");
+		statusAssist.setIcon(Icons.codeAssist(status, server));
+		final StringBuilder tip = new StringBuilder("<html>").append(escapeHtml(status.summary(server)));
+		final List<String> tasks = status.tasks(server);
+		if (tasks.size() > 1) for (final String t : tasks) tip.append("<br>&bull; ").append(escapeHtml(t));
+		statusAssist.setToolTipText(tip.append("<br><small>Click for details</small>").toString());
 	}
 
 	/**
-	 * Hears a change of the code intelligence of a tab's editor: shown if the
-	 * tab is the active one, and announced if it just broke.
+	 * Hears a change of how a tab's editor's code intelligence is set up: shown
+	 * if the tab is the active one, and announced if it just broke.
 	 */
 	void codeAssistChanged(final TextEditorTab tab, final CodeAssistStatus old, final CodeAssistStatus now) {
 		if (tabbed.getSelectedComponent() != tab) return;
-		syncCodeAssist(now);
-		final boolean broke = now != null && now.level == CodeAssistStatus.Level.ERROR
-				&& (old == null || old.level != CodeAssistStatus.Level.ERROR
+		final LanguageServerStatus server = tab.editorPane.getServerStatus();
+		syncCodeAssist(now, server);
+		final boolean broke = now != null && now.level(server) == CodeAssistStatus.Level.ERROR
+				&& (old == null || old.level(server) != CodeAssistStatus.Level.ERROR
 						|| old.languageName != null && !old.languageName.equals(now.languageName));
-		if (broke) showTemporaryStatus(now.summary() + " (click the red icon next to the language for details)",
-				8000, Icons.error(statusText));
+		if (broke) announceBroken(now.summary(server));
+	}
+
+	/**
+	 * Hears a change of the status of a tab's editor's language server: shown
+	 * if the tab is the active one, and announced if the server just failed.
+	 */
+	void serverStatusChanged(final TextEditorTab tab, final LanguageServerStatus old,
+			final LanguageServerStatus now) {
+		if (tabbed.getSelectedComponent() != tab) return;
+		final CodeAssistStatus status = tab.editorPane.getCodeAssistStatus();
+		syncCodeAssist(status, now);
+		final boolean broke = status != null && status.failure(now) != null && status.failure(old) == null;
+		if (broke) announceBroken(status.summary(now));
+	}
+
+	private void announceBroken(final String summary) {
+		showTemporaryStatus(summary + " (click the red icon next to the language for details)", 8000,
+				Icons.error(statusText));
 	}
 
 	/** Shows what code intelligence the active editor has, and why */
 	private void showCodeAssistReport() {
-		final CodeAssistStatus status = getEditorPane().getCodeAssistStatus();
+		final EditorPane pane = getEditorPane();
+		final CodeAssistStatus status = pane.getCodeAssistStatus();
 		if (status == null) return;
-		showHTMLDialog("Code Intelligence: " + status.languageName, status.report());
+		showHTMLDialog("Code Intelligence: " + status.languageName, status.report(pane.getServerStatus()));
 	}
 
 	private static String escapeHtml(final String s) {
@@ -2449,7 +2483,7 @@ public class TextEditor extends JFrame implements ActionListener,
 			if (statusRepl != null) statusRepl.setSelected(getTab().isREPLEnabled());
 			syncVimControls(pane.isVimEnabled());
 			statusLang.setText(languageLabel(pane.getCurrentLanguage()));
-			syncCodeAssist(pane.getCodeAssistStatus());
+			syncCodeAssist(pane.getCodeAssistStatus(), pane.getServerStatus());
 			updateCaretStatus();
 			setVimStatus(getTab(), pane.getVimHandler().getStatus());
 			statusTab.setText((pane.getTabsEmulated() ? "Spaces: " : "Tab: ") + pane.getTabSize());
@@ -3390,6 +3424,7 @@ public class TextEditor extends JFrame implements ActionListener,
 			layoutSaveTimer.stop();
 			titleTimer.stop();
 			runTimer.stop();
+			assistSpinTimer.stop();
 			UIManager.removePropertyChangeListener(lookAndFeelListener);
 			tree.destroy();
 			if (dragSource != null) { // necessary to prevent memory leaks
