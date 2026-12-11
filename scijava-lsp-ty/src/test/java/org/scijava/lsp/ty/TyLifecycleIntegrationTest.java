@@ -64,7 +64,7 @@ public class TyLifecycleIntegrationTest {
 	@BeforeAll
 	public static void buildTy() {
 		try {
-			TyLauncher.python();
+			TyLauncher.python((message, percentage) -> {});
 		}
 		catch (final Exception exc) {
 			assumeTrue(false, "ty's environment could not be built: " + exc);

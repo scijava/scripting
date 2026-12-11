@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 import org.apposed.appose.Appose;
 import org.apposed.appose.util.Environments;
@@ -123,10 +124,13 @@ final class TyLauncher implements ServerLauncher {
 	}
 
 	@Override
-	public Process start(final Environment env) throws IOException {
+	public Process start(final Environment env,
+		final BiConsumer<String, OptionalInt> progress) throws IOException
+	{
+		// Build the python environment for running ty
 		final String exe;
 		try {
-			exe = python();
+			exe = python(progress);
 		}
 		catch (final IOException exc) {
 			throw exc;
@@ -134,6 +138,7 @@ final class TyLauncher implements ServerLauncher {
 		catch (final Exception exc) {
 			throw new IOException("No Python for ty", exc);
 		}
+		// Start the server
 		log.getParentFile().mkdirs();
 		if (log.length() > MAX_LOG) log.delete();
 		final ProcessBuilder pb = new ProcessBuilder(exe, "-c", LAUNCHER, String
@@ -177,17 +182,30 @@ final class TyLauncher implements ServerLauncher {
 	// -- Helper methods --
 
 	/**
-	 * Gets the Python of the server's environment: Python, ty and NumPy; built
-	 * first if needed (once per session,
-	 * which is quick if nothing changed).
+	 * Lazily builds a python environment containing ty and NumPy.
+	 *
+	 * @param progress hears Appose environment building progress.
+	 * @return the path to the Python executable.
 	 */
-	static synchronized String python() throws Exception {
+	static synchronized String python(
+		final BiConsumer<String, OptionalInt> progress) throws Exception
+	{
 		if (python != null && new File(python).isFile()) return python;
 		final String found = pythonExecutable(Appose.content(config()).scheme(
-			"pixi.toml").build());
+			"pixi.toml").subscribeProgress((title, current, maximum) -> progress
+				.accept(title, percentage(current, maximum))).build());
 		if (found == null) throw new IOException("No Python in " + ENV);
 		python = found;
 		return python;
+	}
+
+	/** How far along {@code current} of {@code maximum} is, if known. */
+	private static OptionalInt percentage(final long current,
+		final long maximum)
+	{
+		if (maximum <= 0) return OptionalInt.empty();
+		return OptionalInt.of((int) Math.max(0, Math.min(100, 100 * current /
+			maximum)));
 	}
 
 	/** The server's environment, as a {@code pixi.toml}. */

@@ -30,6 +30,8 @@
 package org.scijava.lsp.server;
 
 import java.io.IOException;
+import java.util.OptionalInt;
+import java.util.function.BiConsumer;
 
 import org.scijava.lsp.Environment;
 
@@ -50,11 +52,16 @@ public interface ServerLauncher {
 	 * Starts a server, which speaks LSP over its standard input and output. (Its
 	 * standard error must be redirected, lest it block once the pipe fills.)
 	 * Called on a background thread; may be slow (e.g. build the environment
-	 * the server runs in).
+	 * the server runs in), but should report progress to inform the user.
+	 * <p>
+	 * NB: This progress pertains to process initialization, before it speaks LSP.
+	 * </p>
 	 *
 	 * @param env Where the scripts the server will analyze run.
+	 * @param progress Where to report any startup progress updates.
 	 */
-	Process start(Environment env) throws IOException;
+	Process start(Environment env, BiConsumer<String, OptionalInt> progress)
+		throws IOException;
 
 	/**
 	 * The {@code initializationOptions} to send the server in its LSP

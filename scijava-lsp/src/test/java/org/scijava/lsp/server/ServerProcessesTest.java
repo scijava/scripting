@@ -40,15 +40,20 @@ import static org.scijava.lsp.server.FakeServers.waitFor;
 
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,6 +83,61 @@ public class ServerProcessesTest {
 	@AfterEach
 	public void tearDown() {
 		if (servers != null) servers.shutdown();
+	}
+
+	/**
+	 * Tests that those waiting on a process to start hear how it goes: each
+	 * report, and (if they start waiting late) the last one, at once.
+	 */
+	@Test
+	public void testStartProgress() throws Exception {
+		final CountDownLatch next = new CountDownLatch(1);
+		// NB: Replaces the servers, so tearDown shuts these down (interrupting
+		// the start, should it still wait).
+		servers.shutdown();
+		servers = new ServerProcesses(new FakeServers.Launcher() {
+
+			@Override
+			public Process start(final Environment env,
+				final BiConsumer<String, OptionalInt> progress) throws IOException
+			{
+				progress.accept("one", OptionalInt.empty());
+				try {
+					next.await(10, TimeUnit.SECONDS);
+				}
+				catch (final InterruptedException exc) {
+					throw new IOException(exc);
+				}
+				progress.accept("two", OptionalInt.of(50));
+				return super.start(env, progress);
+			}
+		}, new StderrLogService(), 60_000, 2, now::get);
+		final List<String> a = new CopyOnWriteArrayList<>();
+		final List<String> b = new CopyOnWriteArrayList<>();
+		final CompletableFuture<ServerProcess> first = servers.slot(ENV).process(
+			recording(a));
+		waitFor(() -> !a.isEmpty());
+		// NB: Waiting late, it hears the last report at once.
+		final CompletableFuture<ServerProcess> second = servers.slot(ENV).process(
+			recording(b));
+		assertEquals(Collections.singletonList("one"), b);
+		next.countDown();
+		// NB: Each report is passed on before the process is started.
+		assertSame(first.get(10, TimeUnit.SECONDS), second.get(10,
+			TimeUnit.SECONDS));
+		assertEquals(Arrays.asList("one", "two 50"), a);
+		assertEquals(a, b);
+	}
+
+	/**
+	 * Records each report of how starting goes: e.g. {@code two 50}, or just
+	 * {@code one} if how far along is not known.
+	 */
+	private static BiConsumer<String, OptionalInt> recording(
+		final List<String> heard)
+	{
+		return (message, percentage) -> heard.add(percentage.isPresent()
+			? message + " " + percentage.getAsInt() : message);
 	}
 
 	/** Tests that one process is made per environment, shared by its slots. */
@@ -159,7 +219,9 @@ public class ServerProcessesTest {
 		{
 
 			@Override
-			public Process start(final Environment env) throws IOException {
+			public Process start(final Environment env,
+				final BiConsumer<String, OptionalInt> progress) throws IOException
+			{
 				tries.incrementAndGet();
 				throw new IOException("No such server");
 			}
@@ -285,7 +347,8 @@ public class ServerProcessesTest {
 			// directly, as ServerProcesses waits a minute for that.
 			assertThrows(
 				TimeoutException.class,
-				() -> ServerProcess.start(nested, ENV, new StderrLogService(), 1000)
+				() -> ServerProcess.start(nested, ENV, new StderrLogService(), 1000,
+					(message, percentage) -> {})
 			);
 			waitFor(() -> !nested.wrapper.isAlive());
 			waitFor(() -> !nested.child.isAlive());
@@ -311,7 +374,9 @@ public class ServerProcessesTest {
 		}
 
 		@Override
-		public Process start(final Environment env) throws IOException {
+		public Process start(final Environment env,
+			final BiConsumer<String, OptionalInt> progress) throws IOException
+		{
 			// Starts a JVM process running the main class of Wrapper with a
 			// "wrap" arg
 			final Process process = new ProcessBuilder(java(), "-cp", System

@@ -53,12 +53,17 @@ import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.InitializeParams;
 import org.eclipse.lsp4j.InitializeResult;
+import org.eclipse.lsp4j.ProgressParams;
 import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.ServerCapabilities;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureHelpParams;
 import org.eclipse.lsp4j.TextDocumentItem;
 import org.eclipse.lsp4j.TextDocumentSyncKind;
+import org.eclipse.lsp4j.WorkDoneProgressBegin;
+import org.eclipse.lsp4j.WorkDoneProgressEnd;
+import org.eclipse.lsp4j.WorkDoneProgressNotification;
+import org.eclipse.lsp4j.WorkDoneProgressReport;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageClient;
 import org.eclipse.lsp4j.services.LanguageClientAware;
@@ -116,10 +121,30 @@ class ProcessLanguageServer implements LanguageServer,
 	public CompletableFuture<InitializeResult> initialize(
 		final InitializeParams params)
 	{
-		// NB: Starts the process, to say what it can do; if it cannot start, says
-		// what it could, as it may start later (when asked again).
-		return slot.process().handle((s, error) -> new InitializeResult(
-			capabilities(s == null ? fallback() : s.capabilities())));
+		final Either<String, Integer> token = params.getWorkDoneToken();
+		// Issue ProgressBegin
+		final WorkDoneProgressBegin begin = new WorkDoneProgressBegin();
+		begin.setTitle("Starting " + slot.language() + " language server");
+		notifyProgress(token, begin);
+		return slot.process((message, percentage) -> {
+			// Issue ProgressReport
+			final WorkDoneProgressReport report = new WorkDoneProgressReport();
+			report.setMessage(message);
+			percentage.ifPresent(report::setPercentage);
+			notifyProgress(token, report);
+		}).whenComplete((s, error) -> {
+			// Issue ProgressEnd
+			notifyProgress(token, new WorkDoneProgressEnd());
+		}).thenApply(s -> new InitializeResult(capabilities(s.capabilities())));
+	}
+
+	/** Passes progress back to the client */
+	private void notifyProgress(final Either<String, Integer> token,
+		final WorkDoneProgressNotification note)
+	{
+		if (client != null && token != null) {
+			client.notifyProgress(new ProgressParams(token, Either.forLeft(note)));
+		}
 	}
 
 	@Override
@@ -238,18 +263,6 @@ class ProcessLanguageServer implements LanguageServer,
 		// NB: Not intersected: how documents are synced is up to the proxy.
 		c.setTextDocumentSync(TextDocumentSyncKind.Full);
 		return c;
-	}
-
-	/**
-	 * What to assume a process can do when it could not be started: nothing.
-	 * <p>
-	 * NB: The client keeps the capabilities it is told at initialization for
-	 * good, so it is offered no features even should the process start later
-	 * (when asked again, e.g. once its environment can be built).
-	 * </p>
-	 */
-	private static ServerCapabilities fallback() {
-		return new ServerCapabilities();
 	}
 
 	/**

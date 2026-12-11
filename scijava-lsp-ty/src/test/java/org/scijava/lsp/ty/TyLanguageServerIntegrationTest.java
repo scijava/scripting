@@ -99,7 +99,7 @@ public class TyLanguageServerIntegrationTest {
 		// NB: Skipped if ty's environment cannot be built (e.g. offline), rather
 		// than waiting for servers that cannot start.
 		try {
-			TyLauncher.python();
+			TyLauncher.python((message, percentage) -> {});
 		}
 		catch (final Exception exc) {
 			assumeTrue(false, "ty's environment could not be built: " + exc);
