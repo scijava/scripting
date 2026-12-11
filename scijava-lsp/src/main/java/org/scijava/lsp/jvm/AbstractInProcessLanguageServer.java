@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -263,6 +264,14 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 		client = c;
 	}
 
+	/**
+	 * The client connected (e.g. to report progress to); empty if none is
+	 * connected yet.
+	 */
+	protected final Optional<LanguageClient> client() {
+		return Optional.ofNullable(client);
+	}
+
 	@Override
 	public CompletableFuture<InitializeResult> initialize(
 		final InitializeParams params)
@@ -402,12 +411,14 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 				catch (final RuntimeException | LinkageError exc) {
 					found = Collections.emptyList();
 				}
-				final LanguageClient c = client;
+				final Optional<LanguageClient> c = client();
 				// NB: Only if still current.
-				if (c == null || docs.get(doc.uri) != doc || doc.version != version) {
+				if (!c.isPresent() || docs.get(doc.uri) != doc ||
+					doc.version != version)
+				{
 					return;
 				}
-				c.publishDiagnostics(new PublishDiagnosticsParams(doc.uri, found ==
+				c.get().publishDiagnostics(new PublishDiagnosticsParams(doc.uri, found ==
 					null ? Collections.emptyList() : found, version));
 			}, PAUSE, TimeUnit.MILLISECONDS);
 		}

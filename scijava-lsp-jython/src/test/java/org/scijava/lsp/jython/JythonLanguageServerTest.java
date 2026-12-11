@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -55,6 +56,8 @@ import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.Positions;
 import org.scijava.lsp.ScriptDialect;
 import org.scijava.lsp.ScriptSession;
+import org.scijava.lsp.ConnectionStatus;
+import org.scijava.lsp.WorkDoneProgress;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.plugin.Plugin;
 import org.scijava.script.AbstractScriptLanguage;
@@ -270,6 +273,108 @@ public class JythonLanguageServerTest {
 		// None outside calls.
 		final SignatureHelp none = help("x = 1");
 		assertTrue(none == null || none.getSignatures().isEmpty());
+	}
+
+	/**
+	 * Tests that a Jython session starts once its Python server has: showing
+	 * the Python server's start as progress of its own as it starts.
+	 */
+	@Test
+	public void testStatus() throws Exception {
+		final List<List<WorkDoneProgress>> progress = new CopyOnWriteArrayList<>();
+		try (ScriptSession session = session(new Environment())) {
+			session.setProgressListener(progress::add);
+			// NB: Answered once the server started (or failed to).
+			session.completion("x = 1\nx", 7).get(30, TimeUnit.SECONDS);
+			assertEquals(ConnectionStatus.CONNECTED, session.status());
+			assertTrue(progress.stream().anyMatch(p -> p.stream().anyMatch(
+				t -> t.title().equals("Starting python language server"))), progress
+					.toString());
+		}
+	}
+
+	/**
+	 * Tests that writing stubs is shown as one progress while the writer is
+	 * busy, naming the package being written: first one a script imports, then
+	 * any it refers to (those not already written by earlier tests); and is no
+	 * longer shown once all are written.
+	 * <p>
+	 * NB: Of JDK packages, as the class index finds classes only in JARs (and
+	 * the runtime), not the tests' own. No other test asks for these, so their
+	 * stubs are written here, not found already (in the same JVM).
+	 * </p>
+	 */
+	@Test
+	public void testStubProgress() throws Exception {
+		// Choose some package that wasn't imported before
+		final String imported = "javax.sound.midi";
+		final String script = "from " + imported +
+				" import Instrument\nInstrument.";
+
+		final List<List<WorkDoneProgress>> progress = new CopyOnWriteArrayList<>();
+		try (ScriptSession session = session(new Environment())) {
+			session.setProgressListener(progress::add);
+			// Wait for (a) the completion to return and (b) for the stubs
+			session.completion(script, script.length()).get(30, TimeUnit.SECONDS);
+			waitFor(() -> !progress.isEmpty() && stubProgress(progress.get(progress
+				.size() - 1)) == null);
+
+			// First the imported package was stubbed out
+			final int first = indexOf(progress, p -> writes(p, imported));
+			assertTrue(first >= 0, progress.toString());
+
+			// And then only stub writing (of all unwritten packages it refers to)
+			final String writing = JythonLanguageServer.STUB_PROGRESS + ": ";
+			for (int i = first; i < progress.size() - 1; i++) {
+				final WorkDoneProgress t = stubProgress(progress.get(i));
+				assertNotNull(t, progress.toString());
+				assertTrue(t.toString().startsWith(writing), progress.toString());
+			}
+			// ...until it finished, still connected
+			assertEquals(ConnectionStatus.CONNECTED, session.status());
+		}
+	}
+
+	/** The progress of writing stubs, among some progress; or null if none. */
+	private static WorkDoneProgress stubProgress(
+		final List<WorkDoneProgress> progress)
+	{
+		return progress.stream().filter(t -> t.title().equals(
+			JythonLanguageServer.STUB_PROGRESS)).findFirst().orElse(null);
+	}
+
+	/**
+	 * Whether the progress of writing stubs, among some progress, says it
+	 * writes the given package: e.g. "a.b", or "a.b (2 more queued)"; but not
+	 * "a.b.c".
+	 */
+	private static boolean writes(final List<WorkDoneProgress> progress,
+		final String pkg)
+	{
+		final WorkDoneProgress t = stubProgress(progress);
+		final String m = t == null ? null : t.message().orElse(null);
+		return m != null && (m.equals(pkg) || m.startsWith(pkg + " ("));
+	}
+
+	/** The first index of progress that matches; or -1 if none. */
+	private static int indexOf(final List<List<WorkDoneProgress>> progress,
+		final java.util.function.Predicate<List<WorkDoneProgress>> matches)
+	{
+		for (int i = 0; i < progress.size(); i++) {
+			if (matches.test(progress.get(i))) return i;
+		}
+		return -1;
+	}
+
+	/** Waits (at most 10 seconds) until the condition holds. */
+	private static void waitFor(final java.util.function.BooleanSupplier holds)
+		throws InterruptedException
+	{
+		final long deadline = System.currentTimeMillis() + 10_000;
+		while (!holds.getAsBoolean()) {
+			assertTrue(System.currentTimeMillis() < deadline, "Timed out");
+			Thread.sleep(10);
+		}
 	}
 
 	// -- Helper methods --

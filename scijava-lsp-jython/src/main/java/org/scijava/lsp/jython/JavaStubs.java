@@ -113,8 +113,10 @@ class JavaStubs {
 	private final Map<String, CompletableFuture<Void>> done =
 		new ConcurrentHashMap<>();
 
-	/** Told of the files written. */
-	private final List<Consumer<List<FileEvent>>> listeners =
+	/**
+	 * Maintain a list of {@link JythonLanguageServer}s for progress reporting
+	 */
+	private final List<JythonLanguageServer> servers =
 		new CopyOnWriteArrayList<>();
 
 	private final ExecutorService writer = Executors.newSingleThreadExecutor(
@@ -162,22 +164,30 @@ class JavaStubs {
 	}
 
 	/**
-	 * Tells {@code listener} of the files written from now on, e.g. so that a
-	 * server reads them anew (as written in the background, after it may have
-	 * looked for them).
+	 * Tells {@code server} what is written from now on: each package as it
+	 * starts being written ({@link JythonLanguageServer#stubsWriting}), the
+	 * files written ({@link JythonLanguageServer#stubsWritten}, e.g. so that it
+	 * reads them anew, as written in the background after it may have looked
+	 * for them), and once no more are scheduled
+	 * ({@link JythonLanguageServer#stubsIdle}).
 	 */
-	public void listen(final Consumer<List<FileEvent>> listener) {
-		listeners.add(listener);
+	void listen(final JythonLanguageServer server) {
+		servers.add(server);
 	}
 
 	/**
-	 * Stops telling {@code listener} of the files written, once those being
-	 * written are.
+	 * Stops telling {@code server} what is written, once those already
+	 * scheduled are; then tells it the writer is idle, as far as it's
+	 * concerned.
 	 */
-	public void unlisten(final Consumer<List<FileEvent>> listener) {
+	void unlisten(final JythonLanguageServer server) {
 		// NB: Not at once: a server may have looked for the stubs being written
 		// (e.g. a script's, closed as soon as it was asked about).
-		writer.execute(() -> listeners.remove(listener));
+		writer.execute(() -> {
+			servers.remove(server);
+			// NB: Ends its progress, if any; the client's failures are caught.
+			server.stubsIdle();
+		});
 	}
 
 	/**
@@ -199,7 +209,7 @@ class JavaStubs {
 	 * Schedules the writing of stubs for any packages not seen before,
 	 * returning a {@link CompletableFuture} that finishes when the stub has:
 	 * <ul>
-	 * <li>been written and listeners notified</li>
+	 * <li>been written and the servers told</li>
 	 * <li>been skipped (e.g. when already written)</li>
 	 * <li>failed to be written</li>
 	 * </ul>
@@ -221,6 +231,8 @@ class JavaStubs {
 	 */
 	private CompletableFuture<Void> ensure(final String pkg, final int depth) {
 		return done.computeIfAbsent(pkg, p -> CompletableFuture.runAsync(() -> {
+			final int more = pendingBesides(p);
+			tell(s -> s.stubsWriting(p, more));
 			final Set<String> refs = new TreeSet<>();
 			try {
 				write(p, stub(p, refs));
@@ -228,8 +240,24 @@ class JavaStubs {
 			catch (final IOException | RuntimeException | LinkageError exc) {
 				// NB: No stubs for this package, then.
 			}
+			// NB: Those referred to are scheduled before this one counts as done,
+			// so that the writer is not idle in between.
 			if (depth < DEPTH) refs.forEach(r -> ensure(r, depth + 1));
+			if (pendingBesides(p) == 0) tell(JythonLanguageServer::stubsIdle);
 		}, writer));
+	}
+
+	/**
+	 * How many packages besides {@code pkg} are scheduled, or being written.
+	 * <p>
+	 * NB: Leaves out {@code pkg} by its key, not its future: its task may start
+	 * before its future is in {@link #done}.
+	 * </p>
+	 */
+	private int pendingBesides(final String pkg) {
+		return (int) done.entrySet().stream() //
+			.filter(e -> !e.getKey().equals(pkg) && !e.getValue().isDone()) //
+			.count();
 	}
 
 	/**
@@ -263,7 +291,7 @@ class JavaStubs {
 
 	/**
 	 * Writes a package's stub, and its parents' (empty, if missing); then tells
-	 * the listeners which files it wrote.
+	 * the servers which files it wrote.
 	 */
 	private void write(final String pkg, final String stub) throws IOException {
 		if (stub == null) return; // NB: Not a Java package.
@@ -288,7 +316,19 @@ class JavaStubs {
 			events.add(event(init, FileChangeType.Changed));
 		}
 		if (events.isEmpty()) return;
-		for (final Consumer<List<FileEvent>> l : listeners) l.accept(events);
+		tell(s -> s.stubsWritten(events));
+	}
+
+	/** Tells the servers something; whatever they do, goes on. */
+	private void tell(final Consumer<JythonLanguageServer> what) {
+		for (final JythonLanguageServer s : servers) {
+			try {
+				what.accept(s);
+			}
+			catch (final RuntimeException exc) {
+				// NB: A server's failure is its own.
+			}
+		}
 	}
 
 	private static FileEvent event(final File file, final FileChangeType type) {
