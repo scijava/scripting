@@ -104,11 +104,13 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipException;
 
 import javax.script.ScriptEngine;
 import javax.script.ScriptException;
 import javax.swing.*;
+import javax.swing.border.Border;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
 import javax.swing.event.DocumentEvent;
@@ -137,6 +139,7 @@ import org.fife.ui.rtextarea.RTextAreaEditorKit.SetWritableAction;
 import org.scijava.Context;
 import org.scijava.app.AppService;
 import org.scijava.batch.BatchService;
+import org.scijava.lsp.WorkDoneProgress;
 import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.command.CommandService;
@@ -342,6 +345,23 @@ public class TextEditor extends JFrame implements ActionListener,
 			}
 		});
 	};
+	private final JPopupMenu codeAssistPopup = new JPopupMenu() {
+
+		@Override
+		public Dimension getPreferredSize() {
+			final Dimension size = super.getPreferredSize();
+			// Fix the width to prevent flickering sizes
+			size.width = 320;
+			return size;
+		}
+	};
+	private final JLabel codeAssistPopupTitle = new JLabel();
+	/** Mapping of WorkDoneProgress tokens to Progress Bar rows */
+	private final Map<String, TaskRow> taskRows = new LinkedHashMap<>();
+	/** Updates the open popup at most this often */
+	private final Timer codeAssistPopupTimer = new Timer(150, e -> {
+		if (codeAssistPopup.isVisible()) syncCodeAssistPopup(); // closed meanwhile: updated when shown
+	});
 
 	@Parameter
 	private Context context;
@@ -392,6 +412,7 @@ public class TextEditor extends JFrame implements ActionListener,
 	{
 		layoutSaveTimer.setRepeats(false);
 		titleTimer.setRepeats(false);
+		codeAssistPopupTimer.setRepeats(false);
 	}
 	private final OutlineTreePanel sourceTreePanel;
 	protected final CommandPalette cmdPalette;
@@ -858,6 +879,9 @@ public class TextEditor extends JFrame implements ActionListener,
 		mbar.add(cmdPalette.getMenuButton());
 
 		// -- END MENUS --
+
+		// The code intelligence popup (its rows are added as it is shown)
+		codeAssistPopupTitle.putClientProperty(FlatClientProperties.STYLE, "font: bold");
 
 		// add tab-related listeners
 		tabbed.addChangeListener(this);
@@ -2143,7 +2167,11 @@ public class TextEditor extends JFrame implements ActionListener,
 		statusAssist.setFocusable(false);
 		statusAssist.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
 		statusAssist.setVisible(false);
-		statusAssist.addActionListener(e -> showCodeAssistReport());
+		statusAssist.addActionListener(e -> {
+			// Update the popup and then show it
+			syncCodeAssistPopup();
+			codeAssistPopup.show(statusAssist, 0, -codeAssistPopup.getPreferredSize().height);
+		});
 		statusWrap = new JButton("Wrap: Off");
 		statusWrap.setToolTipText("Line wrapping. Click for options");
 		statusWrap.setFocusable(false);
@@ -2412,12 +2440,118 @@ public class TextEditor extends JFrame implements ActionListener,
 		// NB: A busy status spins: its icon turns as it is repainted.
 		if (status != null && status.isBusy(server)) assistSpinTimer.start();
 		else assistSpinTimer.stop();
-		if (status == null) return;
+		// Ensure language server status updates if visible
+		if (codeAssistPopup.isVisible() && !codeAssistPopupTimer.isRunning()) codeAssistPopupTimer.start();
+		if (status == null) {
+			codeAssistPopup.setVisible(false); // its button is gone
+			return;
+		}
 		statusAssist.setIcon(Icons.codeAssist(status, server));
 		final StringBuilder tip = new StringBuilder("<html>").append(escapeHtml(status.summary(server)));
 		final List<String> tasks = status.tasks(server);
 		if (tasks.size() > 1) for (final String t : tasks) tip.append("<br>&bull; ").append(escapeHtml(t));
 		statusAssist.setToolTipText(tip.append("<br><small>Click for details</small>").toString());
+	}
+
+	/**
+	 * Updates {@link #codeAssistPopup} to reflect the current {@link LanguageServerStatus}
+	 */
+	private void syncCodeAssistPopup() {
+		final EditorPane pane = getEditorPane();
+		// NB: Null if no language (the popup is hidden then), or no language server (e.g. a language
+		// with its own support, or a session that has not reported yet).
+		final CodeAssistStatus status = pane.getCodeAssistStatus();
+		final LanguageServerStatus server = pane.getServerStatus();
+		codeAssistPopupTitle.setText("Code Intelligence: " + (status == null ? "Unavailable" : status.languageName));
+
+		final List<WorkDoneProgress> tasks = server == null ? Collections.emptyList() : server.progress();
+		// Tasks begun or ended: keep the rows of those still going, in the order they began.
+		final List<String> ids = tasks.stream().map(WorkDoneProgress::id).collect(Collectors.toList());
+		final boolean changed = !ids.equals(new ArrayList<>(taskRows.keySet()));
+		if (changed) {
+			final Map<String, TaskRow> rows = new LinkedHashMap<>();
+			for (final String id : ids) {
+				final TaskRow row = taskRows.get(id);
+				rows.put(id, row != null ? row : new TaskRow());
+			}
+			taskRows.clear();
+			taskRows.putAll(rows);
+		}
+		for (final WorkDoneProgress task : tasks) taskRows.get(task.id()).display(task);
+
+		if (changed || codeAssistPopup.getComponentCount() == 0) layoutCodeAssistPopup();
+	}
+
+	/**
+	 * A task of the code intelligence popup: its title (and how far along it is,
+	 * if known), then what it is doing now, above a thin progress bar. It fills
+	 * the popup's width; text too long for it is cut short (with "..."), all of
+	 * it being in the tooltip.
+	 */
+	private static final class TaskRow extends JPanel {
+
+		private final JLabel title = new JLabel();
+		private final JLabel percentage = new JLabel();
+		private final JLabel message = new JLabel();
+		private final JProgressBar bar = new JProgressBar(0, 100); // NB: no text painted, so FlatLaf draws it thin
+
+		TaskRow() {
+			super(new BorderLayout(0, 2));
+			setOpaque(false);
+			final JPanel heading = new JPanel(new BorderLayout(8, 0));
+			heading.setOpaque(false);
+			heading.add(title, BorderLayout.CENTER);
+			heading.add(percentage, BorderLayout.EAST);
+			percentage.setForeground(GuiUtils.secondaryColor());
+			message.setForeground(GuiUtils.secondaryColor());
+			message.putClientProperty(FlatClientProperties.STYLE, "font: -1");
+			add(heading, BorderLayout.NORTH);
+			add(message, BorderLayout.CENTER);
+			add(bar, BorderLayout.SOUTH);
+		}
+
+		/**
+		 * Shows the task as it is now. NB: Setting what a component already shows
+		 * changes nothing (no repaint, nor restarted animation).
+		 */
+		void display(final WorkDoneProgress task) {
+			// NB: Never empty, so that each line keeps its height, and the popup its size.
+			title.setText(task.title().isEmpty() ? " " : task.title());
+			message.setText(task.message().filter(s -> !s.isEmpty()).orElse(" "));
+			percentage.setText(task.percentage().isPresent() ? task.percentage().getAsInt() + "%" : "");
+			bar.setIndeterminate(task.percentage().isEmpty());
+			task.percentage().ifPresent(bar::setValue);
+			setToolTipText(task.toString());
+		}
+	}
+
+	/** Lays out the code intelligence popup anew: its heading, then a row per task. */
+	private void layoutCodeAssistPopup() {
+		// NB: The margin menu items have, which plain components lack.
+		Insets m = UIManager.getInsets("MenuItem.margin");
+		if (m == null) m = new Insets(2, 6, 2, 6);
+		final Border margin = BorderFactory.createEmptyBorder(m.top, m.left, m.bottom, m.right);
+		// NB: All aligned left. The popup lines up its children's alignment points, and a label's is
+		// its left edge, but a panel's its center: mixed, the heading would start mid-row.
+		codeAssistPopup.removeAll();
+		codeAssistPopupTitle.setBorder(margin);
+		codeAssistPopupTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+		codeAssistPopup.add(codeAssistPopupTitle);
+		if (!taskRows.isEmpty()) {
+			final JSeparator separator = new JPopupMenu.Separator();
+			separator.setAlignmentX(Component.LEFT_ALIGNMENT);
+			codeAssistPopup.add(separator);
+		}
+		for (final TaskRow row : taskRows.values()) {
+			row.setBorder(margin);
+			row.setAlignmentX(Component.LEFT_ALIGNMENT);
+			codeAssistPopup.add(row);
+		}
+		if (!codeAssistPopup.isVisible()) return; // show() sizes it
+		// Resize it, and keep it just above its button (it opens upwards: the bar is at the bottom).
+		codeAssistPopup.pack();
+		final Point origin = statusAssist.getLocationOnScreen();
+		codeAssistPopup.setLocation(origin.x, origin.y - codeAssistPopup.getPreferredSize().height);
 	}
 
 	/**
@@ -2452,13 +2586,6 @@ public class TextEditor extends JFrame implements ActionListener,
 				Icons.error(statusText));
 	}
 
-	/** Shows what code intelligence the active editor has, and why */
-	private void showCodeAssistReport() {
-		final EditorPane pane = getEditorPane();
-		final CodeAssistStatus status = pane.getCodeAssistStatus();
-		if (status == null) return;
-		showHTMLDialog("Code Intelligence: " + status.languageName, status.report(pane.getServerStatus()));
-	}
 
 	private static String escapeHtml(final String s) {
 		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
@@ -3425,6 +3552,7 @@ public class TextEditor extends JFrame implements ActionListener,
 			titleTimer.stop();
 			runTimer.stop();
 			assistSpinTimer.stop();
+			codeAssistPopupTimer.stop();
 			UIManager.removePropertyChangeListener(lookAndFeelListener);
 			tree.destroy();
 			if (dragSource != null) { // necessary to prevent memory leaks

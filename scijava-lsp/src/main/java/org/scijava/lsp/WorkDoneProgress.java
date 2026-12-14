@@ -70,6 +70,11 @@ public final class WorkDoneProgress {
 		this.percentage = percentage;
 	}
 
+	/** The token identifying this task */
+	public String id() {
+		return id;
+	}
+
 	/** What the server is doing, briefly (e.g. "Indexing"). */
 	public String title() {
 		return title;
