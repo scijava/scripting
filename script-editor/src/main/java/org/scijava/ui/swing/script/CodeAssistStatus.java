@@ -29,11 +29,7 @@
 
 package org.scijava.ui.swing.script;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
-import java.net.URL;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 import org.scijava.InstantiableException;
@@ -47,13 +43,11 @@ import org.scijava.plugin.PluginInfo;
 import org.scijava.plugin.PluginService;
 import org.scijava.plugin.SciJavaPlugin;
 import org.scijava.script.ScriptLanguage;
-import org.scijava.util.Types;
 
 /**
  * What code intelligence (completion, hover, problems) an editor has for its
- * language, and why. This includes which kind of support is installed, as well
- * as which pieces are missing or misconfigured if a broken state is detected.
- * Shown by the status bar, to help troubleshoot non-working code intelligence.
+ * language: which kind of support is installed, and whether it works or is
+ * broken. Shown by the status bar.
  *
  * @author Curtis Rueden
  */
@@ -93,24 +87,10 @@ final class CodeAssistStatus {
 		}
 	}
 
-	/** One line of the report: a check that passed or failed. */
-	static final class Check {
-
-		final boolean ok;
-		final String what;
-		final String detail;
-
-		Check(final boolean ok, final String what, final String detail) {
-			this.ok = ok;
-			this.what = what;
-			this.detail = detail;
-		}
-	}
-
 	/**
 	 * Whether language servers can serve a script language: its dialect, the
-	 * server plugin for the dialect's output language, and any such plugins that
-	 * are installed but cannot be loaded.
+	 * server plugin for the dialect's output language, and whether any such
+	 * plugins are installed but cannot be loaded.
 	 */
 	static final class Servers {
 
@@ -122,9 +102,8 @@ final class CodeAssistStatus {
 		boolean served;
 		/** Why asking the service failed unexpectedly, or null. */
 		Throwable error;
-		final List<Check> checks = new ArrayList<>();
-		/** Plugins installed but not loadable: a likely cause of trouble. */
-		final List<Check> broken = new ArrayList<>();
+		/** Whether plugins are installed but not loadable: a likely cause of trouble. */
+		boolean broken;
 
 		/** Whether the language is served by language servers. */
 		boolean ok() {
@@ -136,7 +115,7 @@ final class CodeAssistStatus {
 		 * plugins that do not load.
 		 */
 		boolean misconfigured() {
-			return error != null || !broken.isEmpty() || dialect != null && !served;
+			return error != null || broken || dialect != null && !served;
 		}
 	}
 
@@ -144,34 +123,24 @@ final class CodeAssistStatus {
 	final Level level;
 	final Backend backend;
 	final String languageName;
-	/** The class of the installed support, if any. */
-	final String supportClass;
-	final boolean enabled;
-	final boolean keyless;
 	final Servers servers;
 
 	private CodeAssistStatus(final Level level, final Backend backend,
-		final String languageName, final String supportClass,
-		final boolean enabled, final boolean keyless, final Servers servers)
+		final String languageName, final Servers servers)
 	{
 		this.level = level;
 		this.backend = backend;
 		this.languageName = languageName;
-		this.supportClass = supportClass;
-		this.enabled = enabled;
-		this.keyless = keyless;
 		this.servers = servers;
 	}
 
 	/**
 	 * The status of an editor of the given language.
 	 *
-	 * @param support The support installed, or null.
 	 * @param servers What {@link #servers} says of the language.
 	 */
 	static CodeAssistStatus of(final String languageName, final Backend backend,
-		final Object support, final boolean enabled, final boolean keyless,
-		final Servers servers)
+		final boolean enabled, final Servers servers)
 	{
 		final Level level;
 		if (servers.misconfigured() && backend != Backend.PLUGIN) level =
@@ -181,8 +150,7 @@ final class CodeAssistStatus {
 			Level.OK;
 		else if (backend == Backend.NONE) level = Level.NONE;
 		else level = Level.LIMITED;
-		return new CodeAssistStatus(level, backend, languageName, support == null
-			? null : support.getClass().getName(), enabled, keyless, servers);
+		return new CodeAssistStatus(level, backend, languageName, servers);
 	}
 
 	// -- With a language server's status --
@@ -236,19 +204,15 @@ final class CodeAssistStatus {
 	}
 
 	/**
-	 * Finds out whether language servers can serve a script language, and if
-	 * not, why. Never throws: a broken installation is what this reports.
+	 * Finds out whether language servers can serve a script language. Never
+	 * throws: a broken installation is what this detects.
 	 */
 	static Servers servers(final LanguageServerService service,
 		final PluginService plugins, final ScriptLanguage language)
 	{
 		final Servers s = new Servers();
-		s.checks.add(new Check(true, "scijava-lsp", location(
-			LanguageServerService.class)));
-		final List<PluginInfo<ScriptDialect>> dialects = infos(plugins,
-			ScriptDialect.class, s);
-		final List<PluginInfo<LanguageServerPlugin>> servers = infos(plugins,
-			LanguageServerPlugin.class, s);
+		checkLoadable(plugins, ScriptDialect.class, s);
+		checkLoadable(plugins, LanguageServerPlugin.class, s);
 		try {
 			try {
 				s.dialect = service.dialect(language);
@@ -256,112 +220,27 @@ final class CodeAssistStatus {
 			catch (final IllegalArgumentException exc) {
 				// NB: The language has no dialect.
 			}
-			if (s.dialect == null) {
-				s.checks.add(new Check(false, "Dialect for " + language
-					.getLanguageName(), "None, so language servers do not serve " +
-						"this language (" + dialects.size() +
-						" dialect plugin(s) installed: " + names(dialects) +
-						"). If they should, the language's scripting plugin (e.g. " +
-						"scripting-" + language.getLanguageName().toLowerCase() +
-						") must be a version which provides a dialect."));
-				return s;
-			}
+			if (s.dialect == null) return s;
 			s.output = s.dialect.outputLanguage();
-			s.checks.add(new Check(true, "Dialect for " + language
-				.getLanguageName(), s.dialect.getClass().getName() + " in " +
-					location(s.dialect.getClass()) + ", making scripts into '" +
-					s.output + "' code"));
 			s.served = service.supports(s.output);
-			if (s.served) {
-				s.checks.add(new Check(true, "Language server for '" + s.output +
-					"'", "Served (" + servers.size() + " server plugin(s) installed: " +
-						names(servers) + ")"));
-			}
-			else {
-				s.checks.add(new Check(false, "Language server for '" + s.output +
-					"'", "No server plugin serves it (" + servers.size() +
-						" server plugin(s) installed: " + names(servers) +
-						"). Install " + serverArtifact(s.output) +
-						" and its dependencies into the jars folder, then restart."));
-			}
 		}
 		catch (final RuntimeException | LinkageError exc) {
 			s.error = exc;
-			s.checks.add(new Check(false, "Language server service",
-				"Failed: " + exc + ". Some JARs are probably of incompatible " +
-					"versions."));
 		}
 		return s;
 	}
 
-	/** The installed plugins of a type, noting those that do not load. */
-	private static <P extends SciJavaPlugin> List<PluginInfo<P>> infos(
+	/** Notes whether any installed plugin of a type does not load. */
+	private static <P extends SciJavaPlugin> void checkLoadable(
 		final PluginService plugins, final Class<P> type, final Servers s)
 	{
-		final List<PluginInfo<P>> infos;
 		try {
-			infos = plugins.getPluginsOfType(type);
-		}
-		catch (final RuntimeException | LinkageError exc) {
-			s.broken.add(new Check(false, type.getSimpleName() + " plugins",
-				"Could not be listed: " + exc));
-			return Collections.emptyList();
-		}
-		for (final PluginInfo<P> info : infos) {
-			try {
+			for (final PluginInfo<P> info : plugins.getPluginsOfType(type))
 				info.loadClass();
-			}
-			catch (final InstantiableException | RuntimeException
-					| LinkageError exc)
-			{
-				s.broken.add(new Check(false, info.getClassName(),
-					"Installed, but cannot be loaded: " + rootCause(exc) +
-						". Is a dependency missing, or of the wrong version?"));
-			}
 		}
-		return infos;
-	}
-
-	/** The artifact which serves an LSP language, as far as known. */
-	private static String serverArtifact(final String language) {
-		switch (language) {
-			case "groovy":
-				return "scijava-lsp-groovy";
-			case "jython":
-				return "scijava-lsp-jython";
-			case "python":
-				return "scijava-lsp-ty";
-			default:
-				return "a scijava-lsp plugin for '" + language + "'";
+		catch (final InstantiableException | RuntimeException | LinkageError exc) {
+			s.broken = true;
 		}
-	}
-
-	private static String names(final List<? extends PluginInfo<?>> infos) {
-		if (infos.isEmpty()) return "none";
-		final List<String> names = new ArrayList<>();
-		for (final PluginInfo<?> info : infos) {
-			final String c = info.getClassName();
-			names.add(c.substring(c.lastIndexOf('.') + 1));
-		}
-		return String.join(", ", names);
-	}
-
-	/** Where a class comes from: its JAR (or folder), for spotting versions. */
-	static String location(final Class<?> c) {
-		try {
-			final URL url = Types.location(c);
-			return url == null ? "(unknown location)" : url.getPath();
-		}
-		catch (final RuntimeException exc) {
-			return "(unknown location)";
-		}
-	}
-
-	private static Throwable rootCause(final Throwable t) {
-		Throwable c = t;
-		while (c.getCause() != null && c.getCause() != c)
-			c = c.getCause();
-		return c;
 	}
 
 	// -- Presentation --
@@ -425,79 +304,5 @@ final class CodeAssistStatus {
 		if (tasks.isEmpty()) return "starting the language server...";
 		if (tasks.size() == 1) return tasks.get(0) + "...";
 		return tasks.size() + " tasks in progress...";
-	}
-
-	/** The full report, as HTML: what is installed, what is not, and why. */
-	String report() {
-		return report(null);
-	}
-
-	/**
-	 * The full report, as HTML: what is installed, what is not, and why; and
-	 * what the language server (whose status this is, or null) is doing.
-	 */
-	String report(final LanguageServerStatus server) {
-		final StringBuilder sb = new StringBuilder("<html><body>");
-		sb.append("<h2>").append(esc(summary(server))).append("</h2>");
-		sb.append("<p><b>Active support:</b> ").append(esc(backend.label));
-		if (supportClass != null) sb.append(" <small>(").append(esc(
-			supportClass)).append(")</small>");
-		sb.append("<br><b>Completion:</b> ").append(enabled ? keyless
-			? "on, Ctrl+Space or as you type" : "on, Ctrl+Space"
-			: "off (Options &gt; Enable Autocompletion)").append("</p>");
-		if (relevant(server) != null) {
-			sb.append("<h3>Language server</h3><p><b>Connection:</b> ").append(esc(
-				server.connection().state().toString().toLowerCase())).append("</p>");
-			final List<String> tasks = tasks(server);
-			if (!tasks.isEmpty()) {
-				sb.append("<p><b>In progress:</b></p><ul>");
-				for (final String t : tasks)
-					sb.append("<li>").append(esc(t)).append("</li>");
-				sb.append("</ul>");
-			}
-		}
-		final Throwable failure = failure(server);
-		if (failure != null) {
-			sb.append("<h3>Language server failure</h3><p>Starting the language " +
-				"server failed:</p><pre>").append(esc(trace(failure))).append(
-					"</pre>");
-		}
-		if (backend == Backend.PLUGIN) {
-			sb.append("<p>A language support plugin handles this language: " +
-				"language servers are not used.</p>");
-		}
-		else {
-			sb.append("<h3>Language server checks</h3><ul>");
-			for (final Check c : servers.checks)
-				item(sb, c);
-			sb.append("</ul>");
-		}
-		if (!servers.broken.isEmpty()) {
-			sb.append("<h3>Plugins that failed to load</h3><ul>");
-			for (final Check c : servers.broken)
-				item(sb, c);
-			sb.append("</ul>");
-		}
-		if (servers.error != null) {
-			sb.append("<pre>").append(esc(trace(servers.error))).append("</pre>");
-		}
-		sb.append("</body></html>");
-		return sb.toString();
-	}
-
-	private static void item(final StringBuilder sb, final Check c) {
-		sb.append("<li><b>").append(c.ok ? "&#10004; " : "&#10008; ").append(esc(
-			c.what)).append(":</b> ").append(esc(c.detail)).append("</li>");
-	}
-
-	private static String trace(final Throwable t) {
-		final StringWriter sw = new StringWriter();
-		t.printStackTrace(new PrintWriter(sw));
-		return sw.toString();
-	}
-
-	private static String esc(final String s) {
-		return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;")
-			.replace(">", "&gt;");
 	}
 }

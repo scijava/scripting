@@ -875,8 +875,8 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		// Tier 1: a heavy RSTA LanguageSupportPlugin (e.g. the Java parser).
 		support = languageSupportService.getLanguageSupport(currentLanguage);
 
-		// Tier 2: language servers for this language. NB: The diagnosis says
-		// why not, if not; and never throws, even if JAR(s) are broken.
+		// Tier 2: language servers for this language. NB: Finding out never
+		// throws, even if JAR(s) are broken.
 		final CodeAssistStatus.Servers servers = CodeAssistStatus.servers(
 			languageServerService, pluginService, currentLanguage);
 		if (support == null && servers.ok()) {
@@ -904,8 +904,8 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			backend = CodeAssistStatus.Backend.JAVA_FALLBACK;
 		}
 		if (support == null) backend = CodeAssistStatus.Backend.NONE;
-		setCodeAssist(CodeAssistStatus.of(languageName, backend, support,
-			autoCompletionEnabled, autoCompletionWithoutKey, servers));
+		setCodeAssist(CodeAssistStatus.of(languageName, backend,
+			autoCompletionEnabled, servers));
 		if (support != null) {
 			support.setAutoCompleteEnabled(autoCompletionEnabled);
 			support.setAutoActivationEnabled(autoCompletionWithoutKey);
@@ -940,7 +940,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	 * Toggles whether auto-completion should adopt Java completions if the current
 	 * language does not support auto-completion.
 	 * 
-	 * @param value Whether Java should be enabled as fallback language for
+	 * @param enabled Whether Java should be enabled as fallback language for
 	 *                auto-completion
 	 */
 	void setFallbackAutoCompletion(final boolean enabled) {

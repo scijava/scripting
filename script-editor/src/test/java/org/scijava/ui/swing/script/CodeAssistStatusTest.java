@@ -61,7 +61,7 @@ import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 
 /**
  * Tests {@link CodeAssistStatus}: that each way of being (half-)installed is
- * told apart, and says what is missing.
+ * told apart, and how each is shown.
  *
  * @author Curtis Rueden
  */
@@ -120,7 +120,7 @@ public class CodeAssistStatusTest {
 		assertFalse(s.misconfigured());
 		assertEquals("groovy", s.output);
 		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.SERVER, null, true, false, s);
+			Backend.SERVER, true, s);
 		assertEquals(Level.OK, status.level);
 
 	}
@@ -135,7 +135,7 @@ public class CodeAssistStatusTest {
 		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
 			DIALECT, true, null), plugins, GROOVY);
 		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.SERVER, null, true, false, s);
+			Backend.SERVER, true, s);
 		assertFalse(status.isBusy(null));
 		assertEquals(Level.OK, status.level(null));
 
@@ -164,9 +164,8 @@ public class CodeAssistStatusTest {
 			"2 tasks"));
 		assertEquals(Arrays.asList("Writing Java stubs: ij", "Indexing"), status
 			.tasks(working));
-		assertTrue(status.report(working).contains("Writing Java stubs: ij"));
 		// NB: Without the server's status, only how it is set up.
-		assertFalse(status.report().contains("Writing Java stubs"));
+		assertTrue(status.tasks(null).isEmpty());
 
 		// NB: Failed, even if still doing something: an error, not busy.
 		final IllegalStateException boom = new IllegalStateException("boom");
@@ -175,7 +174,6 @@ public class CodeAssistStatusTest {
 		assertEquals(Level.ERROR, status.level(failed));
 		assertFalse(status.isBusy(failed));
 		assertSame(boom, status.failure(failed));
-		assertTrue(status.report(failed).contains("boom"));
 		// NB: How it is set up is unchanged.
 		assertEquals(Level.OK, status.level);
 	}
@@ -189,7 +187,7 @@ public class CodeAssistStatusTest {
 		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
 			DIALECT, true, null), plugins, GROOVY);
 		final CodeAssistStatus off = CodeAssistStatus.of("Groovy", Backend.SERVER,
-			null, false, false, s);
+			false, s);
 		assertEquals(Level.OFF, off.level);
 		final LanguageServerStatus starting = server(ConnectionStatus.INITIALIZING);
 		assertEquals(Level.OFF, off.level(starting));
@@ -208,7 +206,7 @@ public class CodeAssistStatusTest {
 		final CodeAssistStatus.Servers served = CodeAssistStatus.servers(
 			new Servers(DIALECT, true, null), plugins, GROOVY);
 		final CodeAssistStatus server = CodeAssistStatus.of("Groovy",
-			Backend.SERVER, null, true, false, served);
+			Backend.SERVER, true, served);
 		assertEquals("Working · Language server", server.state(null));
 		assertEquals("Working · Language server", server.state(server(
 			ConnectionStatus.CONNECTED, task("a", "Indexing", null, null))));
@@ -221,21 +219,21 @@ public class CodeAssistStatusTest {
 			ConnectionStatus.failed(new IllegalStateException("boom")))));
 
 		assertEquals("Working · Language support plugin", CodeAssistStatus.of(
-			"Groovy", Backend.PLUGIN, null, true, false, served).state(null));
+			"Groovy", Backend.PLUGIN, true, served).state(null));
 		assertEquals("Turned off (Options > Enable Autocompletion)", CodeAssistStatus
-			.of("Groovy", Backend.SERVER, null, false, false, served).state(null));
+			.of("Groovy", Backend.SERVER, false, served).state(null));
 
 		final CodeAssistStatus.Servers none = CodeAssistStatus.servers(new Servers(
 			null, false, null), plugins, GROOVY);
 		assertEquals("Limited · Built-in (legacy) completion", CodeAssistStatus.of(
-			"Groovy", Backend.LEGACY, null, true, false, none).state(null));
+			"Groovy", Backend.LEGACY, true, none).state(null));
 		assertEquals("Not available", CodeAssistStatus.of("Groovy", Backend.NONE,
-			null, true, false, none).state(null));
+			true, none).state(null));
 
 		final CodeAssistStatus.Servers unserved = CodeAssistStatus.servers(
 			new Servers(DIALECT, false, null), plugins, GROOVY);
 		assertEquals("Not set up correctly", CodeAssistStatus.of("Groovy",
-			Backend.NONE, null, true, false, unserved).state(null));
+			Backend.NONE, true, unserved).state(null));
 	}
 
 	private static LanguageServerStatus server(
@@ -257,9 +255,10 @@ public class CodeAssistStatusTest {
 		assertFalse(s.ok());
 		assertTrue(s.misconfigured());
 		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.NONE, null, true, false, s);
+			Backend.NONE, true, s);
 		assertEquals(Level.ERROR, status.level);
-		assertTrue(status.report().contains("scijava-lsp-groovy"));
+		assertEquals("groovy", s.output);
+		assertNull(s.error);
 	}
 
 	@Test
@@ -268,12 +267,11 @@ public class CodeAssistStatusTest {
 			null, false, null), plugins, GROOVY);
 		assertFalse(s.ok());
 		assertFalse(s.misconfigured());
-		assertEquals(Level.NONE, CodeAssistStatus.of("Groovy", Backend.NONE, null,
-			true, false, s).level);
+		assertEquals(Level.NONE, CodeAssistStatus.of("Groovy", Backend.NONE, true, s).level);
 		assertEquals(Level.LIMITED, CodeAssistStatus.of("Groovy", Backend.LEGACY,
-			null, true, false, s).level);
-		assertTrue(CodeAssistStatus.of("Groovy", Backend.NONE, null, true, false,
-			s).report().contains("scripting-groovy"));
+			true, s).level);
+		assertNull(s.dialect);
+		assertNull(s.output);
 	}
 
 	@Test
@@ -284,9 +282,9 @@ public class CodeAssistStatusTest {
 		assertFalse(s.ok());
 		assertTrue(s.misconfigured());
 		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.NONE, null, true, false, s);
+			Backend.NONE, true, s);
 		assertEquals(Level.ERROR, status.level);
-		assertTrue(status.report().contains("org/apache/groovy/Missing"));
+		assertTrue(s.error instanceof NoClassDefFoundError);
 	}
 
 	@Test
@@ -294,8 +292,7 @@ public class CodeAssistStatusTest {
 		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
 			DIALECT, false, null), plugins, GROOVY);
 		// NB: A language support plugin needs no servers.
-		assertEquals(Level.OK, CodeAssistStatus.of("Groovy", Backend.PLUGIN, null,
-			true, false, s).level);
+		assertEquals(Level.OK, CodeAssistStatus.of("Groovy", Backend.PLUGIN, true, s).level);
 	}
 
 	@Test
@@ -303,7 +300,7 @@ public class CodeAssistStatusTest {
 		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
 			DIALECT, true, null), plugins, GROOVY);
 		assertEquals(Level.OFF, CodeAssistStatus.of("Groovy", Backend.SERVER,
-			null, false, false, s).level);
+			false, s).level);
 	}
 
 	/** Servers as configured: a dialect or none, served or not, or broken. */
