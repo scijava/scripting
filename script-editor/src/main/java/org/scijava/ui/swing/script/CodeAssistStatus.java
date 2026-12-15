@@ -397,6 +397,28 @@ final class CodeAssistStatus {
 		}
 	}
 
+	/**
+	 * One short line, for the popup of the status bar (whose heading names the
+	 * language): how well code intelligence works, and with what, given the
+	 * language server's status (or null). NB: A server still starting is
+	 * working: its icon spins meanwhile, and its tasks say what it is doing.
+	 */
+	String state(final LanguageServerStatus server) {
+		switch (level(server)) {
+			case OK:
+				return "Working · " + backend.label;
+			case LIMITED:
+				return "Limited · " + backend.label;
+			case NONE:
+				return "Not available";
+			case OFF:
+				return "Turned off (Options > Enable Autocompletion)";
+			default:
+				return failure(server) != null ? "The language server failed to start"
+					: "Not set up correctly";
+		}
+	}
+
 	/** What the busy language server is doing, briefly. */
 	private String busy(final LanguageServerStatus server) {
 		final List<String> tasks = tasks(server);

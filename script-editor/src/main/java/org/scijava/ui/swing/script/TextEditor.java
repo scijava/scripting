@@ -356,6 +356,7 @@ public class TextEditor extends JFrame implements ActionListener,
 		}
 	};
 	private final JLabel codeAssistPopupTitle = new JLabel();
+	private final JLabel codeAssistPopupState = new JLabel();
 	/** Mapping of WorkDoneProgress tokens to Progress Bar rows */
 	private final Map<String, TaskRow> taskRows = new LinkedHashMap<>();
 	/** Updates the open popup at most this often */
@@ -407,7 +408,9 @@ public class TextEditor extends JFrame implements ActionListener,
 	private final Timer titleTimer = new Timer(200, e -> setTitle());
 	/** Turns the code intelligence spinner, while the active editor's servers are busy. */
 	private final Timer assistSpinTimer = new Timer(80, e -> {
+		// repaint the icons
 		if (statusAssist != null) statusAssist.repaint();
+		if (codeAssistPopup.isVisible()) codeAssistPopupState.repaint();
 	});
 	{
 		layoutSaveTimer.setRepeats(false);
@@ -2463,6 +2466,9 @@ public class TextEditor extends JFrame implements ActionListener,
 		final CodeAssistStatus status = pane.getCodeAssistStatus();
 		final LanguageServerStatus server = pane.getServerStatus();
 		codeAssistPopupTitle.setText("Code Intelligence: " + (status == null ? "Unavailable" : status.languageName));
+		codeAssistPopupState.setText(status == null ? "No language" : status.state(server));
+		// NB: A spinner while busy, turned by the assistSpinTimer, as on the button.
+		codeAssistPopupState.setIcon(status == null ? null : Icons.codeAssist(status, server));
 
 		final List<WorkDoneProgress> tasks = server == null ? Collections.emptyList() : server.progress();
 		// Tasks begun or ended: keep the rows of those still going, in the order they began.
@@ -2537,6 +2543,9 @@ public class TextEditor extends JFrame implements ActionListener,
 		codeAssistPopupTitle.setBorder(margin);
 		codeAssistPopupTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
 		codeAssistPopup.add(codeAssistPopupTitle);
+		codeAssistPopupState.setBorder(margin);
+		codeAssistPopupState.setAlignmentX(Component.LEFT_ALIGNMENT);
+		codeAssistPopup.add(codeAssistPopupState);
 		if (!taskRows.isEmpty()) {
 			final JSeparator separator = new JPopupMenu.Separator();
 			separator.setAlignmentX(Component.LEFT_ALIGNMENT);

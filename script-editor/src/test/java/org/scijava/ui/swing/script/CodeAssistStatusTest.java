@@ -198,6 +198,46 @@ public class CodeAssistStatusTest {
 			new IllegalStateException()))));
 	}
 
+	/**
+	 * Tests the state line of the popup: how well code intelligence works, and
+	 * with what, for each level; a starting server is working (its tasks say
+	 * what it is doing).
+	 */
+	@Test
+	public void testState() {
+		final CodeAssistStatus.Servers served = CodeAssistStatus.servers(
+			new Servers(DIALECT, true, null), plugins, GROOVY);
+		final CodeAssistStatus server = CodeAssistStatus.of("Groovy",
+			Backend.SERVER, null, true, false, served);
+		assertEquals("Working · Language server", server.state(null));
+		assertEquals("Working · Language server", server.state(server(
+			ConnectionStatus.CONNECTED, task("a", "Indexing", null, null))));
+		assertEquals("Working · Language server", server.state(server(
+			ConnectionStatus.INITIALIZING)));
+		assertEquals("Working · Language server", server.state(server(
+			ConnectionStatus.INITIALIZING, task("1", "Starting python language server",
+				"Solving", 40))));
+		assertEquals("The language server failed to start", server.state(server(
+			ConnectionStatus.failed(new IllegalStateException("boom")))));
+
+		assertEquals("Working · Language support plugin", CodeAssistStatus.of(
+			"Groovy", Backend.PLUGIN, null, true, false, served).state(null));
+		assertEquals("Turned off (Options > Enable Autocompletion)", CodeAssistStatus
+			.of("Groovy", Backend.SERVER, null, false, false, served).state(null));
+
+		final CodeAssistStatus.Servers none = CodeAssistStatus.servers(new Servers(
+			null, false, null), plugins, GROOVY);
+		assertEquals("Limited · Built-in (legacy) completion", CodeAssistStatus.of(
+			"Groovy", Backend.LEGACY, null, true, false, none).state(null));
+		assertEquals("Not available", CodeAssistStatus.of("Groovy", Backend.NONE,
+			null, true, false, none).state(null));
+
+		final CodeAssistStatus.Servers unserved = CodeAssistStatus.servers(
+			new Servers(DIALECT, false, null), plugins, GROOVY);
+		assertEquals("Not set up correctly", CodeAssistStatus.of("Groovy",
+			Backend.NONE, null, true, false, unserved).state(null));
+	}
+
 	private static LanguageServerStatus server(
 		final ConnectionStatus connection, final WorkDoneProgress... tasks)
 	{
