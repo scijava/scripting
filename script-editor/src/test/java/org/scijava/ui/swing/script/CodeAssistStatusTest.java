@@ -242,10 +242,10 @@ public class CodeAssistStatusTest {
 		return new LanguageServerStatus(connection, Arrays.asList(tasks));
 	}
 
-	private static WorkDoneProgress task(final String id, final String title,
+	private static WorkDoneProgress task(final String token, final String title,
 		final String message, final Integer percentage)
 	{
-		return new WorkDoneProgress(id, title, message, percentage);
+		return new WorkDoneProgress(token, title, message, percentage);
 	}
 
 	@Test

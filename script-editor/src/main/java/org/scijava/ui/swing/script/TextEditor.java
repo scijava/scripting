@@ -2472,18 +2472,18 @@ public class TextEditor extends JFrame implements ActionListener,
 
 		final List<WorkDoneProgress> tasks = server == null ? Collections.emptyList() : server.progress();
 		// Tasks begun or ended: keep the rows of those still going, in the order they began.
-		final List<String> ids = tasks.stream().map(WorkDoneProgress::id).collect(Collectors.toList());
-		final boolean changed = !ids.equals(new ArrayList<>(taskRows.keySet()));
+		final List<String> tokens = tasks.stream().map(WorkDoneProgress::token).collect(Collectors.toList());
+		final boolean changed = !tokens.equals(new ArrayList<>(taskRows.keySet()));
 		if (changed) {
 			final Map<String, TaskRow> rows = new LinkedHashMap<>();
-			for (final String id : ids) {
-				final TaskRow row = taskRows.get(id);
-				rows.put(id, row != null ? row : new TaskRow());
+			for (final String token : tokens) {
+				final TaskRow row = taskRows.get(token);
+				rows.put(token, row != null ? row : new TaskRow());
 			}
 			taskRows.clear();
 			taskRows.putAll(rows);
 		}
-		for (final WorkDoneProgress task : tasks) taskRows.get(task.id()).display(task);
+		for (final WorkDoneProgress task : tasks) taskRows.get(task.token()).display(task);
 
 		if (changed || codeAssistPopup.getComponentCount() == 0) layoutCodeAssistPopup();
 	}

@@ -47,7 +47,7 @@ import org.eclipse.lsp4j.WorkDoneProgressReport;
  */
 public final class WorkDoneProgress {
 
-	private final String id;
+	private final String token;
 	private final String title;
 	private final String message;
 	private final Integer percentage;
@@ -56,23 +56,23 @@ public final class WorkDoneProgress {
 	 * Some progress, e.g. for tests of what shows progress. (Sessions make
 	 * their own, as servers report their progress.)
 	 *
-	 * @param id Which progress it is (its token).
+	 * @param token The LSP token identifying this task.
 	 * @param title What the server is doing, briefly.
 	 * @param message What it is doing, in more detail; or null.
 	 * @param percentage How far along it is, from 0 to 100; or null.
 	 */
-	public WorkDoneProgress(final String id, final String title,
+	public WorkDoneProgress(final String token, final String title,
 		final String message, final Integer percentage)
 	{
-		this.id = Objects.requireNonNull(id);
+		this.token = Objects.requireNonNull(token);
 		this.title = title == null ? "" : title;
 		this.message = message;
 		this.percentage = percentage;
 	}
 
-	/** The token identifying this task */
-	public String id() {
-		return id;
+	/** The LSP token identifying this task. */
+	public String token() {
+		return token;
 	}
 
 	/** What the server is doing, briefly (e.g. "Indexing"). */
@@ -94,13 +94,13 @@ public final class WorkDoneProgress {
 	/**
 	 * Some progress, as a server began it.
 	 *
-	 * @param id Which progress it is (its token).
+	 * @param token Which progress it is: its LSP token, as a string.
 	 * @param begin The message beginning it.
 	 */
-	public static WorkDoneProgress begun(final String id,
+	public static WorkDoneProgress begun(final String token,
 		final WorkDoneProgressBegin begin)
 	{
-		return new WorkDoneProgress(id, begin.getTitle(), begin.getMessage(),
+		return new WorkDoneProgress(token, begin.getTitle(), begin.getMessage(),
 			begin.getPercentage());
 	}
 
@@ -113,7 +113,7 @@ public final class WorkDoneProgress {
 	public WorkDoneProgress reported(final WorkDoneProgressReport report) {
 		final String m = report.getMessage();
 		final Integer p = report.getPercentage();
-		return new WorkDoneProgress(id, title, m == null ? message : m,
+		return new WorkDoneProgress(token, title, m == null ? message : m,
 			p == null ? percentage : p);
 	}
 
@@ -121,13 +121,13 @@ public final class WorkDoneProgress {
 	public boolean equals(final Object o) {
 		if (!(o instanceof WorkDoneProgress)) return false;
 		final WorkDoneProgress that = (WorkDoneProgress) o;
-		return id.equals(that.id) && title.equals(that.title) && Objects.equals(
+		return token.equals(that.token) && title.equals(that.title) && Objects.equals(
 			message, that.message) && Objects.equals(percentage, that.percentage);
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(id, title, message, percentage);
+		return Objects.hash(token, title, message, percentage);
 	}
 
 	@Override
