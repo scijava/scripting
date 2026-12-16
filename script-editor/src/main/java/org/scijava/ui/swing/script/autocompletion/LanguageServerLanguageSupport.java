@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.swing.event.DocumentEvent;
@@ -76,7 +75,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 	private final Supplier<File> file;
 	private boolean hoverEnabled = true;
 	private boolean diagnosticsEnabled = true;
-	private volatile Consumer<LanguageServerStatus> statusListener;
 
 	/** What was installed in each text area, to uninstall. */
 	private final Map<RSyntaxTextArea, Installed> installed =
@@ -85,7 +83,9 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 	/**
 	 * @param sessions Starts a session about the script, for each text area
 	 *          this is installed in (e.g.
-	 *          {@code () -> new ScriptSession(servers, language)}).
+	 *          {@code () -> new ScriptSession(servers, language)}), e.g. with
+	 *          listeners of its status and progress: they are heard until it
+	 *          is uninstalled.
 	 * @param log Where to report problems, or null.
 	 * @param file Supplies the file of the script being edited (or null if
 	 *          unsaved).
@@ -117,28 +117,10 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		diagnosticsEnabled = enabled;
 	}
 
-	/**
-	 * Sets a listener which hears the status of the servers (e.g. starting,
-	 * busy, or failed), e.g. to show it. Applies to later installs.
-	 */
-	public void setServerStatusListener(
-		final Consumer<LanguageServerStatus> listener)
-	{
-		statusListener = listener;
-	}
-
 	@Override
 	public void install(final RSyntaxTextArea textArea) {
 		final ScriptSession session = sessions.get();
 		session.setFile(file);
-		// NB: Listeners are called with the session's status locked, so its
-		// status, failure and progress are read as one.
-		final Runnable changed = () -> {
-			final Consumer<LanguageServerStatus> l = statusListener;
-			if (l != null) l.accept(LanguageServerStatus.of(session));
-		};
-		session.setStatusListener(status -> changed.run());
-		session.setProgressListener(progress -> changed.run());
 		final SciJavaCompletionProvider provider = new SciJavaCompletionProvider(
 			session);
 		provider.setLogger(log);

@@ -37,7 +37,6 @@ import com.formdev.flatlaf.util.UIScale;
 
 import javax.swing.*;
 
-import org.scijava.ui.swing.script.autocompletion.LanguageServerStatus;
 import java.awt.*;
 import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
@@ -258,11 +257,9 @@ final class Icons {
 	 * status disc: green check (all good), amber exclamation (limited), gray
 	 * dash (none or off), red cross (broken).
 	 */
-	static Icon codeAssist(final CodeAssistStatus status,
-		final LanguageServerStatus server)
-	{
-		if (status.isBusy(server)) return new SpinnerIcon();
-		return new StatusDiscIcon(status.level(server));
+	static Icon languageSupport(final LanguageSupportStatus status) {
+		if (status.isBusy()) return new SpinnerIcon();
+		return new StatusDiscIcon(status.level());
 	}
 
 	/**
@@ -452,9 +449,9 @@ final class Icons {
 	/** Small filled disc with a white glyph in it, as a status light. */
 	private static final class StatusDiscIcon extends FlatAbstractIcon {
 
-		private final CodeAssistStatus.Level level;
+		private final LanguageSupportStatus.Level level;
 
-		StatusDiscIcon(final CodeAssistStatus.Level level) {
+		StatusDiscIcon(final LanguageSupportStatus.Level level) {
 			super(14, 14, null);
 			this.level = level;
 		}
