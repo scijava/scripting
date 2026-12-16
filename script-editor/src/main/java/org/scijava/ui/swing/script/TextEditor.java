@@ -2168,7 +2168,6 @@ public class TextEditor extends JFrame implements ActionListener,
 		});
 		statusAssist = new JButton();
 		statusAssist.setFocusable(false);
-		statusAssist.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
 		statusAssist.setVisible(false);
 		statusAssist.addActionListener(e -> {
 			// Update the popup and then show it
@@ -2279,8 +2278,13 @@ public class TextEditor extends JFrame implements ActionListener,
 		bar.add(statusVimToggle);
 		bar.add(statusRepl);
 		bar.add(statusPos);
-		bar.add(statusLang);
+		// Shows dependence between statusAssist and statusLang - changing the language will
+		// change the langauge support
+		final ButtonGroup langGroup = new ButtonGroup();
+		langGroup.add(statusAssist);
+		langGroup.add(statusLang);
 		bar.add(statusAssist);
+		bar.add(statusLang);
 		bar.add(statusWrap);
 		bar.add(statusTab);
 		bar.setAlignmentX(Component.LEFT_ALIGNMENT); // same as body (JSplitPane), or BoxLayout shifts the body
