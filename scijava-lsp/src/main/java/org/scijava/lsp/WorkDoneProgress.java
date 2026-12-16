@@ -105,16 +105,14 @@ public final class WorkDoneProgress {
 	}
 
 	/**
-	 * This progress, as a server reported on it: what the report leaves out
-	 * (null) is as before, as LSP says.
+	 * This progress, as a server reported on it.
 	 *
 	 * @param report The message reporting on it.
 	 */
 	public WorkDoneProgress reported(final WorkDoneProgressReport report) {
 		final String m = report.getMessage();
-		final Integer p = report.getPercentage();
-		return new WorkDoneProgress(token, title, m == null ? message : m,
-			p == null ? percentage : p);
+		return new WorkDoneProgress(token, title, m == null ? message : m, report
+			.getPercentage());
 	}
 
 	@Override

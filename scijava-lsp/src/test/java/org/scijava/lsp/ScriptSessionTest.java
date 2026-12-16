@@ -678,6 +678,29 @@ public class ScriptSessionTest {
 	}
 
 	/**
+	 * Tests that a report without a message keeps the one before, while a
+	 * report without a percentage makes it unknown, as LSP says: e.g. a stage of
+	 * unknown length, whose percentage may then start over.
+	 */
+	@Test
+	public void testOmittedPercentage() {
+		final List<List<WorkDoneProgress>> progress = new CopyOnWriteArrayList<>();
+		try (ScriptSession session = new ScriptSession(service, fake)) {
+			session.update("x");
+			waitFor(() -> session.status() == ConnectionStatus.CONNECTED);
+			final FakeServer server = server(0);
+			session.setProgressListener(progress::add);
+
+			server.progress("a", begin("A", "a1"));
+			server.progress("a", report(null, 40));
+			server.progress("a", report("a2", null));
+			server.progress("a", report(null, 10));
+			assertEquals(Arrays.asList("", "A: a1", "A: a1 (40%)", "A: a2",
+				"A: a2 (10%)"), texts(progress));
+		}
+	}
+
+	/**
 	 * When the {@link ScriptSession} detects an {@link Environment} change,
 	 * it shuts down its {@link org.eclipse.lsp4j.services.LanguageServer} and
 	 * starts a new one. This test ensures that
