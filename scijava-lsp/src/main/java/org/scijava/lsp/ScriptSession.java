@@ -702,28 +702,6 @@ public final class ScriptSession implements AutoCloseable {
 		}
 	}
 
-	/** Notes a server's progress (see {@link Client#notifyProgress}). */
-	private void progress(final String token,
-		final WorkDoneProgressNotification note)
-	{
-		synchronized (statusLock) {
-			final WorkDoneProgress known = inProgress.get(token);
-			if (note instanceof WorkDoneProgressBegin) {
-				inProgress.put(token, WorkDoneProgress.begun(token,
-					(WorkDoneProgressBegin) note));
-			}
-			else if (note instanceof WorkDoneProgressReport) {
-				if (known == null) return;
-				inProgress.put(token, known.reported((WorkDoneProgressReport) note));
-			}
-			else if (note instanceof WorkDoneProgressEnd) {
-				if (inProgress.remove(token) == null) return;
-			}
-			else return;
-			tellProgress();
-		}
-	}
-
 	/**
 	 * Tells the status listener, if any, the status as of now. NB: Called with
 	 * {@link #statusLock} held, so that it hears each change in order.
@@ -938,12 +916,31 @@ public final class ScriptSession implements AutoCloseable {
 		/** Hears the server's progress, as it begins, reports on and ends it. */
 		@Override
 		public void notifyProgress(final ProgressParams p) {
-			// NB: Those of a server moved away from are out of date.
-			if (source != current || p == null || p.getToken() == null || p
-				.getValue() == null || !p.getValue().isLeft()) return;
-			final Either<String, Integer> token = p.getToken();
-			progress(token.isLeft() ? token.getLeft() : String.valueOf(token
-				.getRight()), p.getValue().getLeft());
+			// NB: A partial result of a request, not work done.
+			if (p.getValue().isRight()) return;
+			final String token = p.getToken().map(Function.identity(),
+				String::valueOf);
+			final WorkDoneProgressNotification note = p.getValue().getLeft();
+			synchronized (statusLock) {
+				// NB: Those of a server moved away from are out of date. Checked
+				// holding the lock, as moving away clears what the server was doing.
+				if (source != current) return;
+				final WorkDoneProgress known = inProgress.get(token);
+				if (note instanceof WorkDoneProgressBegin) {
+					inProgress.put(token, WorkDoneProgress.begun(token,
+						(WorkDoneProgressBegin) note));
+				}
+				else if (note instanceof WorkDoneProgressReport) {
+					if (known == null) return;
+					inProgress.put(token, known.reported(
+						(WorkDoneProgressReport) note));
+				}
+				else if (note instanceof WorkDoneProgressEnd) {
+					if (inProgress.remove(token) == null) return;
+				}
+				else return;
+				tellProgress();
+			}
 		}
 	}
 }
