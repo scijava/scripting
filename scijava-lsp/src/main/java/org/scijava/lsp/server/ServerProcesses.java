@@ -276,7 +276,8 @@ final class ServerProcesses {
 					evict(this);
 				}
 				s = server;
-				if (s.isDone()) return s;
+				// NB: No progress to tell? Then no waiter to note (nor forget).
+				if (s.isDone() || progress == IGNORE_PROGRESS) return s;
 				waiters.add(progress);
 				message = reported;
 				percentage = reportedPercentage;
@@ -313,18 +314,16 @@ final class ServerProcesses {
 			final String message, final OptionalInt percentage)
 		{
 			if (message == null) return;
-			final OptionalInt pct = percentage.isEmpty() ? OptionalInt.empty()
-				: percentage;
 			final List<BiConsumer<String, OptionalInt>> told;
 			synchronized (ServerProcesses.this) {
 				if (server != s || s.isDone()) return;
 				reported = message;
-				reportedPercentage = pct;
+				reportedPercentage = percentage;
 				told = new ArrayList<>(waiters);
 			}
 			// NB: Not with the lock held, as waiters tell others in turn.
 			for (final BiConsumer<String, OptionalInt> w : told) {
-				tell(w, message, pct);
+				tell(w, message, percentage);
 			}
 		}
 
