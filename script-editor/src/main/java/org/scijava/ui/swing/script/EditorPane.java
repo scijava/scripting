@@ -31,7 +31,6 @@ package org.scijava.ui.swing.script;
 
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.event.ActionEvent;
@@ -68,7 +67,6 @@ import javax.swing.UIManager;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.event.HyperlinkEvent;
-import javax.swing.event.HyperlinkListener;
 import javax.swing.text.BadLocationException;
 
 import org.fife.rsta.ac.LanguageSupport;
@@ -141,10 +139,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	private volatile LanguageSupportStatus languageSupportStatus;
 	/** The completion support currently installed on this pane, if any. */
 	private LanguageSupport installedSupport;
-	/**
-	 * The session of the language server support installed, if any: only what
-	 * it says of its server is heard (see {@link #serverChanged}).
-	 */
+	/** The session of the language server support installed, if any. */
 	private volatile ScriptSession session;
 	private final ErrorParser errorHighlighter;
 	private final EditorPaneActions actions;
@@ -189,27 +184,23 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		setClearWhitespaceLinesEnabled(false); // most folks wont't want this set?
 		// If a URL exists in commentaries this allows opening it using ctrl+click 
 		setHyperlinksEnabled(true);
-		addHyperlinkListener(new HyperlinkListener() {
-
-			@Override
-			public void hyperlinkUpdate(final HyperlinkEvent hle) {
-				if (HyperlinkEvent.EventType.ACTIVATED.equals(hle.getEventType())) {
-					try {
-						platformService.open(hle.getURL());
-					}
-					catch (final IOException exc) {
-						//ignored
-					}
-				}
-			}
-		});
+		addHyperlinkListener(hle -> {
+            if (HyperlinkEvent.EventType.ACTIVATED.equals(hle.getEventType())) {
+                try {
+                    platformService.open(hle.getURL());
+                }
+                catch (final IOException exc) {
+                    //ignored
+                }
+            }
+        });
 		// Add support for TODO, FIXME, HACK
 		addParser(new TaskTagParser());
 
 		//NB: Loading of preferences will happen by calling #loadPreferences();
 
 		// Let vim macros type into this pane as if typed by the user.
-		vim.setKeyDispatcher(e -> super.processKeyEvent(e));
+		vim.setKeyDispatcher(super::processKeyEvent);
 
 		// Register recordable actions: TODO this should go to EditorPaneActions
 		getActionMap().put(EditorPaneActions.nextWordAction, wordMovement("Next-Word-Action", +1, false));
@@ -332,15 +323,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	@Override
 	public void setTabSize(final int width) {
 		if (getTabSize() != width) super.setTabSize(width);
-	}
-
-	/**
-	 * Add this {@link EditorPane} with scrollbars to a container.
-	 *
-	 * @param container the container to add this editor pane to.
-	 */
-	public void embedWithScrollbars(final Container container) {
-		container.add(wrappedInScrollbars());
 	}
 
 	/**
@@ -613,9 +595,9 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 				setFileName(file);
 					return;
 				}
-				final StringBuffer string = new StringBuffer();
+				final StringBuilder string = new StringBuilder();
 				try (BufferedReader reader = new BufferedReader(
-						new InputStreamReader(new FileInputStream(file), "UTF-8"))) {
+						new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
 					final char[] buffer = new char[16384];
 					for (;;) {
 						final int count = reader.read(buffer);
@@ -623,7 +605,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 							break;
 					string.append(buffer, 0, count);
 				}
-				reader.close();
 			}
 			try {
 				setText(string.toString());
@@ -725,7 +706,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		String extension = "";
 		if (currentLanguage != null) {
 			final List<String> extensions = currentLanguage.getExtensions();
-			if (extensions.size() > 0) {
+			if (!extensions.isEmpty()) {
 				extension = "." + extensions.get(0);
 			}
 			if (currentLanguage.getLanguageName().equals("Java")) {
@@ -836,7 +817,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			languageName = language.getLanguageName();
 			final List<String> extensions = language.getExtensions();
 			defaultExtension =
-				extensions.size() == 0 ? "" : ("." + extensions.get(0));
+                    extensions.isEmpty() ? "" : ("." + extensions.get(0));
 		}
 		if (fallBackBaseName != null && fallBackBaseName.endsWith(".txt")) fallBackBaseName =
 			fallBackBaseName.substring(0, fallBackBaseName.length() - 4);
@@ -1545,8 +1526,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 
 		String getLinkAtCursor() {
 			String text = getWordAtCursor();
-			if (text == null)
-				return null;
 			final Matcher m = pattern.matcher(text);
 			return (m.find()) ? m.group() : null;
 		}
