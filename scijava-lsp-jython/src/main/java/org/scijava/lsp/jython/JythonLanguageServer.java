@@ -229,7 +229,7 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 		});
 	}
 
-	/** What the Python server reports, as heard here: only its progress. */
+	/** {@link LanguageClient} forwarding python server events to {@link #client()} */
 	private final class PythonClient implements LanguageClient {
 
 		@Override
@@ -641,14 +641,14 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 			final String packageName = m2.group(3);
 			String className = m2.group(4);
 			final String[] bycomma = className.split(",");
-			String precomma = "";
+			StringBuilder precomma = new StringBuilder();
 			if (bycomma.length > 1) {
 				className = bycomma[bycomma.length - 1].trim();
 				for (int i = 0; i < bycomma.length - 1; ++i)
-					precomma += bycomma[0] + ", ";
+					precomma.append(bycomma[0]).append(", ");
 			}
 			final Stream<String> stream;
-			if (className.length() > 0) stream = ClassIndex.findClassNamesStartingWith(
+			if (!className.isEmpty()) stream = ClassIndex.findClassNamesStartingWith(
 				null == packageName ? className : packageName + "." + className);
 			else stream = ClassIndex.findClassNamesForPackage(packageName);
 			final String pre = m2.group(1) + precomma;
