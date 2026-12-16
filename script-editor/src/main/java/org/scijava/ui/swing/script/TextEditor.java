@@ -2464,7 +2464,7 @@ public class TextEditor extends JFrame implements ActionListener,
 	private void syncLanguageSupportPopup() {
 		// NB: Null if no language (the popup is hidden then).
 		final LanguageSupportStatus status = getEditorPane().getLanguageSupportStatus();
-		languageSupportPopupTitle.setText("Code Intelligence: " + (status == null ? "Unavailable" : status.languageName));
+		languageSupportPopupTitle.setText("Language Support: " + (status == null ? "Unavailable" : status.languageName));
 		languageSupportPopupState.setText(status == null ? "No language" : status.state());
 		// NB: A spinner while busy, turned by the supportSpinTimer, as on the button.
 		languageSupportPopupState.setIcon(status == null ? null : Icons.languageSupport(status));
