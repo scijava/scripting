@@ -34,19 +34,32 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import javax.script.ScriptEngine;
 
+import org.eclipse.lsp4j.ClientCapabilities;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
+import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.MessageActionItem;
+import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.ProgressParams;
+import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.ShowMessageRequestParams;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.WindowClientCapabilities;
+import org.eclipse.lsp4j.WorkDoneProgressBegin;
+import org.eclipse.lsp4j.WorkDoneProgressCreateParams;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
+import org.eclipse.lsp4j.services.LanguageClient;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -333,6 +346,134 @@ public class JythonLanguageServerTest {
 			// ...until it finished, still connected
 			assertEquals(ConnectionStatus.CONNECTED, session.status());
 		}
+	}
+
+	/**
+	 * Tests that the server begins the progress of writing stubs only for a
+	 * client which said it hears progress ({@code window.workDoneProgress}), as
+	 * LSP says; and, for one which did, only once it created the token.
+	 * <p>
+	 * NB: How stubs are written as a script is opened (and their progress
+	 * shown) is tested by {@link #testStubProgress}.
+	 * </p>
+	 */
+	@Test
+	public void testProgressOnlyIfHeard() throws Exception {
+		// A client not specifying progress support does not hear progress
+		final ClientCapabilities capabilities = new ClientCapabilities();
+		final InitializeParams params = new InitializeParams();
+		params.setCapabilities(capabilities);
+		final RecordingClient unsaid = progressOf(params);
+		assertTrue(unsaid.created().isEmpty(), unsaid.heard.toString());
+		assertTrue(unsaid.stubBegins().isEmpty(), unsaid.heard.toString());
+
+		// A client denying progress support does not hear progress
+		final WindowClientCapabilities window = new WindowClientCapabilities();
+		window.setWorkDoneProgress(false);
+		capabilities.setWindow(window);
+		final RecordingClient deaf = progressOf(params);
+		assertTrue(deaf.created().isEmpty(), deaf.heard.toString());
+		assertTrue(deaf.stubBegins().isEmpty(), deaf.heard.toString());
+
+		// A client specifying progress support does hear progress
+		window.setWorkDoneProgress(true);
+		final RecordingClient hearing = progressOf(params);
+		final List<ProgressParams> begins = hearing.stubBegins();
+		assertEquals(1, begins.size(), hearing.heard.toString());
+		// ...once its token was created.
+		// NB: Among others, perhaps: the Python server's own are created through it too.
+		final ProgressParams begin = begins.get(0);
+		final int createdAt = hearing.heard.indexOf(
+			new WorkDoneProgressCreateParams(begin.getToken()));
+		assertTrue(createdAt >= 0 && createdAt < hearing.heard.indexOf(begin),
+			hearing.heard.toString());
+	}
+
+	/**
+	 * Tells a server initialized with the given parameters that a package's
+	 * stubs are being written, and then that no more are.
+	 *
+	 * @return What the server told the client.
+	 */
+	private static RecordingClient progressOf(final InitializeParams params)
+		throws Exception
+	{
+		final RecordingClient client = new RecordingClient();
+		final JythonLanguageServer server = new JythonLanguageServer(
+			new Environment(), context.service(LanguageServerService.class));
+		try {
+			server.connect(client);
+			server.initialize(params).get(60, TimeUnit.SECONDS);
+			server.stubsWriting("some.pkg", 0);
+			server.stubsIdle();
+		}
+		finally {
+			server.shutdown().get(30, TimeUnit.SECONDS);
+		}
+		return client;
+	}
+
+	/**
+	 * A client that records, in order, the progress tokens it is asked to create
+	 * ({@link WorkDoneProgressCreateParams}) and the progress it is told of
+	 * ({@link ProgressParams}).
+	 */
+	private static class RecordingClient implements LanguageClient {
+
+		final List<Object> heard = new CopyOnWriteArrayList<>();
+
+		/** The progress tokens created. */
+		List<Either<String, Integer>> created() {
+			return heard.stream() //
+				.filter(WorkDoneProgressCreateParams.class::isInstance) //
+				.map(p -> ((WorkDoneProgressCreateParams) p).getToken()) //
+				.collect(Collectors.toList());
+		}
+
+		/** The progress of writing stubs begun. */
+		List<ProgressParams> stubBegins() {
+			return heard.stream() //
+				.filter(ProgressParams.class::isInstance) //
+				.map(ProgressParams.class::cast) //
+				.filter(p -> {
+					final Object note = p.getValue().getLeft();
+					return note instanceof WorkDoneProgressBegin &&
+						JythonLanguageServer.STUB_PROGRESS.equals(
+							((WorkDoneProgressBegin) note).getTitle());
+				}).collect(Collectors.toList());
+		}
+
+		@Override
+		public CompletableFuture<Void> createProgress(
+			final WorkDoneProgressCreateParams params)
+		{
+			heard.add(params);
+			return CompletableFuture.completedFuture(null);
+		}
+
+		@Override
+		public void notifyProgress(final ProgressParams params) {
+			heard.add(params);
+		}
+
+		@Override
+		public void telemetryEvent(final Object object) {}
+
+		@Override
+		public void publishDiagnostics(final PublishDiagnosticsParams params) {}
+
+		@Override
+		public void showMessage(final MessageParams params) {}
+
+		@Override
+		public CompletableFuture<MessageActionItem> showMessageRequest(
+			final ShowMessageRequestParams params)
+		{
+			return CompletableFuture.completedFuture(null);
+		}
+
+		@Override
+		public void logMessage(final MessageParams params) {}
 	}
 
 	/** The progress of writing stubs, among some progress; or null if none. */

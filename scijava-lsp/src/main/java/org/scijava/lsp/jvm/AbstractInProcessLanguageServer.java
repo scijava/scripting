@@ -113,6 +113,7 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 
 	private final Environment environment;
 	private volatile LanguageClient client;
+	private volatile InitializeParams initializeParams;
 	private final Map<String, Document> docs = new ConcurrentHashMap<>();
 	private final Map<Integer, Supplier<String>> descriptions =
 		new ConcurrentHashMap<>();
@@ -272,10 +273,24 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 		return Optional.ofNullable(client);
 	}
 
+	/**
+	 * What the client initialized this server with (e.g. its capabilities);
+	 * empty until it has.
+	 */
+	protected final Optional<InitializeParams> initializeParams() {
+		return Optional.ofNullable(initializeParams);
+	}
+
+	/**
+	 * Initializes this server: notes the parameters (see
+	 * {@link #initializeParams()}), and answers with what it can do. Subclasses
+	 * which override it must call it.
+	 */
 	@Override
 	public CompletableFuture<InitializeResult> initialize(
 		final InitializeParams params)
 	{
+		initializeParams = params;
 		final ServerCapabilities capabilities = new ServerCapabilities();
 		capabilities.setTextDocumentSync(TextDocumentSyncKind.Full);
 		capabilities.setCompletionProvider(new CompletionOptions(true,

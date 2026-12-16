@@ -50,6 +50,7 @@ import java.util.stream.Stream;
 
 import javax.script.ScriptContext;
 
+import org.eclipse.lsp4j.ClientCapabilities;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
@@ -74,6 +75,7 @@ import org.eclipse.lsp4j.SignatureHelpParams;
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent;
 import org.eclipse.lsp4j.TextDocumentItem;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.WindowClientCapabilities;
 import org.eclipse.lsp4j.WorkDoneProgressBegin;
 import org.eclipse.lsp4j.WorkDoneProgressCreateParams;
 import org.eclipse.lsp4j.WorkDoneProgressEnd;
@@ -367,7 +369,8 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 			return;
 		}
 		final Optional<LanguageClient> c = client();
-		if (c.isEmpty()) return;
+		// NB: As LSP says, no progress is begun for a client which does not hear it.
+		if (c.isEmpty() || !hearsProgress()) return;
 		final Either<String, Integer> token = Either.forLeft("scijava-stubs-" +
 			UUID.randomUUID());
 		try {
@@ -378,7 +381,7 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 				.orTimeout(CREATE_PROGRESS_TIMEOUT, TimeUnit.SECONDS).join();
 		}
 		catch (final RuntimeException exc) {
-			return; // NB: E.g. the client does not hear progress.
+			return; // NB: E.g. the client refused the token, or did not answer in time.
 		}
 		stubToken = token;
 		final WorkDoneProgressBegin begin = new WorkDoneProgressBegin();
@@ -408,7 +411,7 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 			client().ifPresent(c -> c.notifyProgress(params));
 		}
 		catch (final RuntimeException exc) {
-			// NB: E.g. the client does not hear progress.
+			// NB: E.g. the connection to the client is closed.
 		}
 	}
 
@@ -428,6 +431,17 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 	}
 
 	// -- Helper methods --
+
+	/**
+	 * Whether the client hears progress the server begins: if it said so as it
+	 * initialized the server ({@code window.workDoneProgress}).
+	 */
+	private boolean hearsProgress() {
+		return initializeParams().map(InitializeParams::getCapabilities)
+				.map(ClientCapabilities::getWindow)
+				.map(WindowClientCapabilities::getWorkDoneProgress)
+				.orElse(false);
+	}
 
 	/**
 	 * The names like {@code __name__} to complete unqualified, at the position
