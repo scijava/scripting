@@ -29,10 +29,7 @@
 
 package org.scijava.lsp.server;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.scijava.lsp.server.FakeServers.ENV;
 import static org.scijava.lsp.server.FakeServers.complete;
 import static org.scijava.lsp.server.FakeServers.open;
@@ -42,9 +39,12 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
@@ -53,6 +53,7 @@ import org.eclipse.lsp4j.InitializeParams;
 import org.eclipse.lsp4j.MessageActionItem;
 import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.ProgressParams;
 import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.ServerCapabilities;
 import org.eclipse.lsp4j.ShowMessageRequestParams;
@@ -60,6 +61,9 @@ import org.eclipse.lsp4j.TextDocumentContentChangeEvent;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextDocumentSyncKind;
 import org.eclipse.lsp4j.VersionedTextDocumentIdentifier;
+import org.eclipse.lsp4j.WorkDoneProgressBegin;
+import org.eclipse.lsp4j.WorkDoneProgressNotification;
+import org.eclipse.lsp4j.WorkDoneProgressReport;
 import org.eclipse.lsp4j.services.LanguageClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -181,33 +185,65 @@ public class ProcessLanguageServerTest {
 	}
 
 	/**
-	 * Tests that initializing a server whose process cannot start says it can
-	 * do nothing, but still syncs documents by their whole text.
+	 * Tests that failure during server initialization captures the reason.
 	 */
 	@Test
-	public void testFallbackCapabilities() throws Exception {
+	public void testFailingInitialize() {
 		final ServerProcesses failing = new ServerProcesses(
 			new FakeServers.Launcher()
 		{
 
 			@Override
-			public Process start(final Environment env) throws IOException {
+			public Process start(final Environment env,
+				final BiConsumer<String, OptionalInt> progress) throws IOException
+			{
 				throw new IOException("No such server");
 			}
 		}, new FakeServers.RecordingLog(), 60_000, 2, System::currentTimeMillis);
 		try {
 			final ProcessLanguageServer s = (ProcessLanguageServer) failing.server(
 				ENV);
-			final ServerCapabilities c = s.initialize(new InitializeParams()).get(
-				10, TimeUnit.SECONDS).getCapabilities();
-			assertNull(c.getCompletionProvider());
-			assertNull(c.getHoverProvider());
-			assertNull(c.getSignatureHelpProvider());
-			assertEquals(TextDocumentSyncKind.Full, c.getTextDocumentSync()
-				.getLeft());
+			final ExecutionException exc = assertThrows(ExecutionException.class,
+				() -> s.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS));
+			assertInstanceOf(IOException.class, exc.getCause());
+			assertEquals("No such server", exc.getCause().getMessage());
 		}
 		finally {
 			failing.shutdown();
+		}
+	}
+
+	/**
+	 * Tests that server initialization progress is passed to the user.
+	 */
+	@Test
+	public void testInitializeProgress() throws Exception {
+		final ServerProcesses reporting = servers(new FakeServers.Launcher() {
+
+			@Override
+			public Process start(final Environment env,
+				final BiConsumer<String, OptionalInt> progress) throws IOException
+			{
+				progress.accept("Solving environment", OptionalInt.of(40));
+				return super.start(env, progress);
+			}
+		});
+		try {
+			final ProcessLanguageServer s = (ProcessLanguageServer) reporting
+				.server(ENV);
+			final List<String> progress = new CopyOnWriteArrayList<>();
+			connect(s, progress);
+			final InitializeParams params = new InitializeParams();
+			params.setWorkDoneToken("init");
+			s.initialize(params).get(10, TimeUnit.SECONDS);
+			assertEquals(Arrays.asList(
+				"init begin Starting python language server",
+				"init report Solving environment 40",
+				"init end"
+			), progress);
+		}
+		finally {
+			reporting.shutdown();
 		}
 	}
 
@@ -291,6 +327,52 @@ public class ProcessLanguageServerTest {
 	private static ServerProcesses servers(final FakeServers.Launcher launcher) {
 		return new ServerProcesses(launcher, new StderrLogService(), 60_000, 2,
 			System::currentTimeMillis);
+	}
+
+	/**
+	 * Connects a client to a server which records the progress reported: e.g.
+	 * "token begin title", "token report message 40", "token end".
+	 */
+	private static void connect(final ProcessLanguageServer s,
+		final List<String> progress)
+	{
+		s.connect(new LanguageClient() {
+
+			@Override
+			public void notifyProgress(final ProgressParams p) {
+				final WorkDoneProgressNotification note = p.getValue().getLeft();
+				final String token = p.getToken().getLeft();
+				if (note instanceof WorkDoneProgressBegin) {
+					progress.add(token + " begin " + ((WorkDoneProgressBegin) note)
+						.getTitle());
+				}
+				else if (note instanceof WorkDoneProgressReport) {
+					final WorkDoneProgressReport r = (WorkDoneProgressReport) note;
+					progress.add(token + " report " + r.getMessage() + " " + r
+						.getPercentage());
+				}
+				else progress.add(token + " end");
+			}
+
+			@Override
+			public void publishDiagnostics(final PublishDiagnosticsParams p) {}
+
+			@Override
+			public void telemetryEvent(final Object o) {}
+
+			@Override
+			public void showMessage(final MessageParams m) {}
+
+			@Override
+			public CompletableFuture<MessageActionItem> showMessageRequest(
+				final ShowMessageRequestParams r)
+			{
+				return CompletableFuture.completedFuture(null);
+			}
+
+			@Override
+			public void logMessage(final MessageParams m) {}
+		});
 	}
 
 	/**

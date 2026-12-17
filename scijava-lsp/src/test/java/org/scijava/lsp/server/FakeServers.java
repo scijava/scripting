@@ -40,9 +40,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 import org.eclipse.lsp4j.CompletionItem;
@@ -145,7 +147,9 @@ final class FakeServers {
 		}
 
 		@Override
-		public Process start(final Environment env) throws IOException {
+		public Process start(final Environment env,
+			final BiConsumer<String, OptionalInt> progress) throws IOException
+		{
 			final PipedInputStream clientIn = new PipedInputStream(1 << 16);
 			final PipedOutputStream serverOut = new PipedOutputStream(clientIn);
 			final PipedInputStream serverIn = new PipedInputStream(1 << 16);

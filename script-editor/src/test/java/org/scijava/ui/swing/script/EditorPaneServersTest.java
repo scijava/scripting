@@ -6,13 +6,13 @@
  * %%
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are met:
- * 
+ *
  * 1. Redistributions of source code must retain the above copyright notice,
  *    this list of conditions and the following disclaimer.
  * 2. Redistributions in binary form must reproduce the above copyright notice,
  *    this list of conditions and the following disclaimer in the documentation
  *    and/or other materials provided with the distribution.
- * 
+ *
  * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
  * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
  * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
@@ -31,9 +31,7 @@ package org.scijava.ui.swing.script;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Map;
@@ -52,16 +50,14 @@ import org.scijava.plugin.PluginService;
 import org.scijava.script.AbstractScriptLanguage;
 import org.scijava.script.ScriptLanguage;
 import org.scijava.service.AbstractService;
-import org.scijava.ui.swing.script.CodeAssistStatus.Backend;
-import org.scijava.ui.swing.script.CodeAssistStatus.Level;
 
 /**
- * Tests {@link CodeAssistStatus}: that each way of being (half-)installed is
- * told apart, and says what is missing.
+ * Tests {@link EditorPane#servers}: that each way language servers can be
+ * (half-)installed for a language is told apart, without throwing.
  *
  * @author Curtis Rueden
  */
-public class CodeAssistStatusTest {
+public class EditorPaneServersTest {
 
 	private static final ScriptLanguage GROOVY = new AbstractScriptLanguage() {
 
@@ -110,84 +106,45 @@ public class CodeAssistStatusTest {
 
 	@Test
 	public void testServed() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			DIALECT, true, null), plugins, GROOVY);
+		final EditorPane.Servers s = servers(new Service(DIALECT, true, null));
 		assertTrue(s.ok());
 		assertFalse(s.misconfigured());
 		assertEquals("groovy", s.output);
-		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.SERVER, null, true, false, s);
-		assertEquals(Level.OK, status.level);
-
-		final CodeAssistStatus failed = status.failed("Code completion",
-			new IllegalStateException("boom"));
-		assertEquals(Level.ERROR, failed.level);
-		assertNotNull(failed.failure);
-		assertTrue(failed.report().contains("boom"));
-		final CodeAssistStatus recovered = failed.recovered();
-		assertEquals(Level.OK, recovered.level);
-		assertNull(recovered.failure);
-		assertSame(status, status.recovered());
 	}
 
 	@Test
 	public void testDialectWithoutServer() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			DIALECT, false, null), plugins, GROOVY);
+		final EditorPane.Servers s = servers(new Service(DIALECT, false, null));
 		assertFalse(s.ok());
 		assertTrue(s.misconfigured());
-		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.NONE, null, true, false, s);
-		assertEquals(Level.ERROR, status.level);
-		assertTrue(status.report().contains("scijava-lsp-groovy"));
+		assertEquals("groovy", s.output);
+		assertNull(s.error);
 	}
 
 	@Test
 	public void testNoDialect() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			null, false, null), plugins, GROOVY);
+		final EditorPane.Servers s = servers(new Service(null, false, null));
 		assertFalse(s.ok());
 		assertFalse(s.misconfigured());
-		assertEquals(Level.NONE, CodeAssistStatus.of("Groovy", Backend.NONE, null,
-			true, false, s).level);
-		assertEquals(Level.LIMITED, CodeAssistStatus.of("Groovy", Backend.LEGACY,
-			null, true, false, s).level);
-		assertTrue(CodeAssistStatus.of("Groovy", Backend.NONE, null, true, false,
-			s).report().contains("scripting-groovy"));
+		assertNull(s.dialect);
+		assertNull(s.output);
 	}
 
 	@Test
 	public void testBrokenService() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			DIALECT, true, new NoClassDefFoundError("org/apache/groovy/Missing")),
-			plugins, GROOVY);
+		final EditorPane.Servers s = servers(new Service(DIALECT, true,
+			new NoClassDefFoundError("org/apache/groovy/Missing")));
 		assertFalse(s.ok());
 		assertTrue(s.misconfigured());
-		final CodeAssistStatus status = CodeAssistStatus.of("Groovy",
-			Backend.NONE, null, true, false, s);
-		assertEquals(Level.ERROR, status.level);
-		assertTrue(status.report().contains("org/apache/groovy/Missing"));
+		assertTrue(s.error instanceof NoClassDefFoundError);
 	}
 
-	@Test
-	public void testPluginWins() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			DIALECT, false, null), plugins, GROOVY);
-		// NB: A language support plugin needs no servers.
-		assertEquals(Level.OK, CodeAssistStatus.of("Groovy", Backend.PLUGIN, null,
-			true, false, s).level);
-	}
-
-	@Test
-	public void testDisabled() {
-		final CodeAssistStatus.Servers s = CodeAssistStatus.servers(new Servers(
-			DIALECT, true, null), plugins, GROOVY);
-		assertEquals(Level.OFF, CodeAssistStatus.of("Groovy", Backend.SERVER,
-			null, false, false, s).level);
+	private EditorPane.Servers servers(final LanguageServerService service) {
+		return EditorPane.servers(service, plugins, GROOVY);
 	}
 
 	/** Servers as configured: a dialect or none, served or not, or broken. */
-	private static final class Servers extends AbstractService implements
+	private static final class Service extends AbstractService implements
 		LanguageServerService
 	{
 
@@ -195,7 +152,7 @@ public class CodeAssistStatusTest {
 		private final boolean served;
 		private final Error broken;
 
-		private Servers(final ScriptDialect dialect, final boolean served,
+		private Service(final ScriptDialect dialect, final boolean served,
 			final Error broken)
 		{
 			this.dialect = dialect;

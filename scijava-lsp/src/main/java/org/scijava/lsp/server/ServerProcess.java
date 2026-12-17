@@ -34,11 +34,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 import org.eclipse.lsp4j.ClientCapabilities;
@@ -127,12 +129,13 @@ final class ServerProcess {
 	 * @param env Where the scripts it will analyze run.
 	 * @param log Where to report the server's messages.
 	 * @param timeout How long to wait for it to initialize, in milliseconds.
+	 * @param progress Where to provide progress updates
 	 */
 	static ServerProcess start(final ServerLauncher launcher,
-		final Environment env, final Logger log, final long timeout)
-		throws Exception
+		final Environment env, final Logger log, final long timeout,
+		final BiConsumer<String, OptionalInt> progress) throws Exception
 	{
-		final Process process = launcher.start(env);
+		final Process process = launcher.start(env, progress);
 		try {
 			final Published published = new Published();
 			final Launcher<LanguageServer> connection = LSPLauncher

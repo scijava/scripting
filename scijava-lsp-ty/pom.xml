@@ -81,7 +81,7 @@
 		<scijava-lsp.version>0.2.0-SNAPSHOT</scijava-lsp.version>
 		<!-- TODO: Move to pom-scijava -->
 		<awaitility.version>4.3.0</awaitility.version>
-		<appose.version>0.12.0</appose.version>
+		<appose.version>0.13.0</appose.version>
 	</properties>
 
 	<dependencies>

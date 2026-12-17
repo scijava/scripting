@@ -35,13 +35,14 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -49,6 +50,7 @@ import java.util.stream.Stream;
 
 import javax.script.ScriptContext;
 
+import org.eclipse.lsp4j.ClientCapabilities;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
@@ -61,16 +63,30 @@ import org.eclipse.lsp4j.FileEvent;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.InitializedParams;
+import org.eclipse.lsp4j.MessageActionItem;
+import org.eclipse.lsp4j.MessageParams;
+import org.eclipse.lsp4j.ProgressParams;
+import org.eclipse.lsp4j.PublishDiagnosticsParams;
+import org.eclipse.lsp4j.ShowMessageRequestParams;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureHelpParams;
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent;
 import org.eclipse.lsp4j.TextDocumentItem;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.WindowClientCapabilities;
+import org.eclipse.lsp4j.WorkDoneProgressBegin;
+import org.eclipse.lsp4j.WorkDoneProgressCreateParams;
+import org.eclipse.lsp4j.WorkDoneProgressEnd;
+import org.eclipse.lsp4j.WorkDoneProgressNotification;
+import org.eclipse.lsp4j.WorkDoneProgressReport;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
+import org.eclipse.lsp4j.services.LanguageClient;
+import org.eclipse.lsp4j.services.LanguageClientAware;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.eclipse.lsp4j.services.TextDocumentService;
 import org.scijava.lsp.Environment;
@@ -135,9 +151,6 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 	private final LanguageServer python;
 	private final JavaStubs stubs = JavaStubs.instance();
 
-	/** Tells the Python server of the stubs written, which it may have cached. */
-	private final Consumer<List<FileEvent>> written;
-
 	/** The scripts' texts, by URI: to know the names they mention. */
 	private final Map<String, String> texts = new ConcurrentHashMap<>();
 
@@ -156,6 +169,19 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 	/** How long to wait before asking again, in milliseconds. */
 	private static final long RETRY_DELAY = 100;
 
+	/** What the progress of writing stubs is called. */
+	static final String STUB_PROGRESS = "Writing Python stubs for Java classes";
+
+	/** How long to wait for the client to create a progress token, in seconds. */
+	private static final long CREATE_PROGRESS_TIMEOUT = 5;
+
+	/**
+	 * The token of the progress of writing stubs, reported while the writer is
+	 * busy (see {@link #stubsWriting}); or null. (Used on the writer's thread
+	 * only.)
+	 */
+	private Either<String, Integer> stubToken;
+
 	/**
 	 * @param environment Where the scripts run (e.g. a live interpreter).
 	 * @param servers Launches the Python server.
@@ -169,14 +195,77 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 		stubs.dir().mkdirs();
 		python = servers.launch("python", new Environment().withPaths(Collections
 			.singletonList(stubs.dir().getAbsolutePath())));
-		written = events -> python.getWorkspaceService().didChangeWatchedFiles(
-			new DidChangeWatchedFilesParams(events));
-		stubs.listen(written);
-		python.initialize(new InitializeParams()).thenRun(() -> python
-			.initialized(new InitializedParams()));
+		stubs.listen(this);
+		if (python instanceof LanguageClientAware) {
+			((LanguageClientAware) python).connect(new PythonClient());
+		}
 	}
 
 	// -- LanguageServer, with the Python server --
+
+	/**
+	 * Initializes the Python server.
+	 */
+	@Override
+	public CompletableFuture<InitializeResult> initialize(
+		final InitializeParams params)
+	{
+		final InitializeParams forPython = new InitializeParams();
+		if (params != null) {
+			forPython.setCapabilities(params.getCapabilities());
+			forPython.setWorkDoneToken(params.getWorkDoneToken());
+		}
+		CompletableFuture<InitializeResult> started;
+		try {
+			started = python.initialize(forPython);
+		}
+		catch (final RuntimeException exc) {
+			started = CompletableFuture.failedFuture(exc);
+		}
+		if (started == null) started = CompletableFuture.completedFuture(null);
+		return started.thenCompose(result -> {
+			python.initialized(new InitializedParams());
+			return super.initialize(params);
+		});
+	}
+
+	/** {@link LanguageClient} forwarding python server events to {@link #client()} */
+	private final class PythonClient implements LanguageClient {
+
+		@Override
+		public CompletableFuture<Void> createProgress(
+			final WorkDoneProgressCreateParams params)
+		{
+			return client().map(c -> c.createProgress(params)).orElseGet(
+				() -> CompletableFuture.completedFuture(null));
+		}
+
+		@Override
+		public void notifyProgress(final ProgressParams params) {
+			client().ifPresent(c -> c.notifyProgress(params));
+		}
+
+		@Override
+		public void publishDiagnostics(final PublishDiagnosticsParams p) {
+			// NB: Not of interest: they would be about Python 3, not Jython.
+		}
+
+		@Override
+		public void telemetryEvent(final Object object) {}
+
+		@Override
+		public void showMessage(final MessageParams m) {}
+
+		@Override
+		public CompletableFuture<MessageActionItem> showMessageRequest(
+			final ShowMessageRequestParams r)
+		{
+			return CompletableFuture.completedFuture(null);
+		}
+
+		@Override
+		public void logMessage(final MessageParams m) {}
+	}
 
 	@Override
 	public void didOpen(final DidOpenTextDocumentParams params) {
@@ -258,8 +347,72 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 
 	@Override
 	public CompletableFuture<Object> shutdown() {
-		stubs.unlisten(written);
+		stubs.unlisten(this);
 		return python.shutdown().thenCompose(done -> super.shutdown());
+	}
+
+	// -- Callback functions for stubbing progress --
+
+	/**
+	 * Reports a package's stubs being written
+	 *
+	 * @param pkg The package.
+	 * @param more How many more packages are scheduled after it.
+	 */
+	void stubsWriting(final String pkg, final int more) {
+		final String message = more == 0 ? pkg : pkg + " (" + more +
+			" more queued)";
+		if (stubToken != null) {
+			final WorkDoneProgressReport report = new WorkDoneProgressReport();
+			report.setMessage(message);
+			notifyStubProgress(report);
+			return;
+		}
+		final Optional<LanguageClient> c = client();
+		// NB: As LSP says, no progress is begun for a client which does not hear it.
+		if (c.isEmpty() || !hearsProgress()) return;
+		final Either<String, Integer> token = Either.forLeft("scijava-stubs-" +
+			UUID.randomUUID());
+		try {
+			// NB: As LSP says, a token the server makes is used only once the
+			// client has created it. Waits here, on the writer's thread: a session's
+			// client answers at once.
+			c.get().createProgress(new WorkDoneProgressCreateParams(token))
+				.orTimeout(CREATE_PROGRESS_TIMEOUT, TimeUnit.SECONDS).join();
+		}
+		catch (final RuntimeException exc) {
+			return; // NB: E.g. the client refused the token, or did not answer in time.
+		}
+		stubToken = token;
+		final WorkDoneProgressBegin begin = new WorkDoneProgressBegin();
+		begin.setTitle(STUB_PROGRESS);
+		begin.setMessage(message);
+		notifyStubProgress(begin);
+	}
+
+	/** Tells the Python server of the stubs written. */
+	void stubsWritten(final List<FileEvent> files) {
+		python.getWorkspaceService().didChangeWatchedFiles(
+			new DidChangeWatchedFilesParams(files));
+	}
+
+	/** Ends the progress of writing stubs, once no more are scheduled. */
+	void stubsIdle() {
+		if (stubToken == null) return;
+		notifyStubProgress(new WorkDoneProgressEnd());
+		stubToken = null;
+	}
+
+	/** Tells the client of the progress of writing stubs. */
+	private void notifyStubProgress(final WorkDoneProgressNotification note) {
+		final ProgressParams params = new ProgressParams(stubToken, Either
+			.forLeft(note));
+		try {
+			client().ifPresent(c -> c.notifyProgress(params));
+		}
+		catch (final RuntimeException exc) {
+			// NB: E.g. the connection to the client is closed.
+		}
 	}
 
 	// -- AbstractInProcessLanguageServer --
@@ -278,6 +431,17 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 	}
 
 	// -- Helper methods --
+
+	/**
+	 * Whether the client hears progress the server begins: if it said so as it
+	 * initialized the server ({@code window.workDoneProgress}).
+	 */
+	private boolean hearsProgress() {
+		return initializeParams().map(InitializeParams::getCapabilities)
+				.map(ClientCapabilities::getWindow)
+				.map(WindowClientCapabilities::getWorkDoneProgress)
+				.orElse(false);
+	}
 
 	/**
 	 * The names like {@code __name__} to complete unqualified, at the position
@@ -316,6 +480,7 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 	 * </p>
 	 */
 	private void writeStubs(final String text) {
+		// NB: Their progress is reported as they are written (see #stubsWriting).
 		stubs.ensure(JavaStubs.imports(text));
 	}
 
@@ -476,14 +641,14 @@ class JythonLanguageServer extends AbstractInProcessLanguageServer {
 			final String packageName = m2.group(3);
 			String className = m2.group(4);
 			final String[] bycomma = className.split(",");
-			String precomma = "";
+			StringBuilder precomma = new StringBuilder();
 			if (bycomma.length > 1) {
 				className = bycomma[bycomma.length - 1].trim();
 				for (int i = 0; i < bycomma.length - 1; ++i)
-					precomma += bycomma[0] + ", ";
+					precomma.append(bycomma[0]).append(", ");
 			}
 			final Stream<String> stream;
-			if (className.length() > 0) stream = ClassIndex.findClassNamesStartingWith(
+			if (!className.isEmpty()) stream = ClassIndex.findClassNamesStartingWith(
 				null == packageName ? className : packageName + "." + className);
 			else stream = ClassIndex.findClassNamesForPackage(packageName);
 			final String pre = m2.group(1) + precomma;

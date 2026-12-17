@@ -378,6 +378,15 @@ public class SciJavaCompletionProviderTest {
 		assertEquals("import numpy\n", server.opened.get(0).text());
 		assertEquals(file.getAbsolutePath(), server.opened.get(0).path());
 		support.uninstall(area);
+		// NB: Sessions are closed off the caller's thread too.
+		for (int i = 0; i < 500 && server.closed.isEmpty(); i++) {
+			try {
+				Thread.sleep(10);
+			}
+			catch (final InterruptedException exc) {
+				Thread.currentThread().interrupt();
+			}
+		}
 		assertEquals(1, server.closed.size());
 	}
 

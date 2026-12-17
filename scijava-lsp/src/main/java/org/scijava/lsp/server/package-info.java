@@ -53,7 +53,10 @@
  *   }
  *
  *   &#64;Override
- *   public Process start(Environment env) throws IOException {
+ *   public Process start(Environment env,
+ *     BiConsumer&lt;String, OptionalInt&gt; progress)
+ *     throws IOException
+ *   {
  *     return new ProcessBuilder("my-language-server", "--stdio")
  *       // NB: Lest a full pipe block the server.
  *       .redirectError(ProcessBuilder.Redirect.DISCARD).start();

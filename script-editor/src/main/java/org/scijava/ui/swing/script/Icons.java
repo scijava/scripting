@@ -36,7 +36,9 @@ import com.formdev.flatlaf.ui.FlatUIUtils;
 import com.formdev.flatlaf.util.UIScale;
 
 import javax.swing.*;
+
 import java.awt.*;
+import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
@@ -250,11 +252,14 @@ final class Icons {
 	}
 
 	/**
-	 * Status disc of code intelligence: green check (all good), amber
-	 * exclamation (limited), gray dash (none or off), red cross (broken).
+	 * Icon of code intelligence: a spinner while its language server is busy,
+	 * which turns as it is repainted (see {@link TextEditor}); otherwise a
+	 * status disc: green check (all good), amber exclamation (limited), gray
+	 * dash (none or off), red cross (broken).
 	 */
-	static Icon codeAssist(final CodeAssistStatus.Level level) {
-		return new StatusDiscIcon(level);
+	static Icon languageSupport(final LanguageSupportStatus status) {
+		if (status.isBusy()) return new SpinnerIcon();
+		return new StatusDiscIcon(status.level());
 	}
 
 	/**
@@ -444,9 +449,9 @@ final class Icons {
 	/** Small filled disc with a white glyph in it, as a status light. */
 	private static final class StatusDiscIcon extends FlatAbstractIcon {
 
-		private final CodeAssistStatus.Level level;
+		private final LanguageSupportStatus.Level level;
 
-		StatusDiscIcon(final CodeAssistStatus.Level level) {
+		StatusDiscIcon(final LanguageSupportStatus.Level level) {
 			super(14, 14, null);
 			this.level = level;
 		}
@@ -488,6 +493,33 @@ final class Icons {
 				default: // dash
 					g.draw(new Line2D.Double(4.5, 7, 9.5, 7));
 			}
+		}
+	}
+
+	/**
+	 * A busy indicator the size of {@link StatusDiscIcon}: a faint ring with an
+	 * arc around it, at an angle by the time it is painted, so that it turns as
+	 * it is repainted.
+	 */
+	private static final class SpinnerIcon extends FlatAbstractIcon {
+
+		/** How long a turn takes, in milliseconds. */
+		private static final long TURN = 1000;
+
+		SpinnerIcon() {
+			super(14, 14, null);
+		}
+
+		@Override
+		protected void paintIcon(final Component c, final Graphics2D g) {
+			final Color fg = c == null ? Color.GRAY : c.getForeground();
+			g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND,
+				BasicStroke.JOIN_ROUND));
+			g.setColor(new Color(fg.getRed(), fg.getGreen(), fg.getBlue(), 50));
+			g.draw(new Ellipse2D.Double(2, 2, 10, 10));
+			final double turned = (System.currentTimeMillis() % TURN) * 360.0 / TURN;
+			g.setColor(FlatLaf.isLafDark() ? GREEN_DARK : GREEN);
+			g.draw(new Arc2D.Double(2, 2, 10, 10, -turned, 270, Arc2D.OPEN));
 		}
 	}
 }

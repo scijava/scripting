@@ -31,7 +31,6 @@ package org.scijava.ui.swing.script;
 
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.event.ActionEvent;
@@ -52,6 +51,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -67,7 +67,6 @@ import javax.swing.UIManager;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.event.HyperlinkEvent;
-import javax.swing.event.HyperlinkListener;
 import javax.swing.text.BadLocationException;
 
 import org.fife.rsta.ac.LanguageSupport;
@@ -89,10 +88,15 @@ import org.fife.ui.rtextarea.RecordableTextAction;
 import org.fife.ui.rtextarea.SearchContext;
 import org.fife.ui.rtextarea.SearchEngine;
 import org.scijava.Context;
+import org.scijava.InstantiableException;
 import org.scijava.log.LogService;
+import org.scijava.lsp.LanguageServerPlugin;
+import org.scijava.lsp.ScriptDialect;
 import org.scijava.platform.PlatformService;
 import org.scijava.plugin.Parameter;
+import org.scijava.plugin.PluginInfo;
 import org.scijava.plugin.PluginService;
+import org.scijava.plugin.SciJavaPlugin;
 import org.scijava.prefs.PrefService;
 import org.scijava.script.ScriptHeaderService;
 import org.scijava.script.ScriptLanguage;
@@ -101,7 +105,6 @@ import org.scijava.ui.swing.script.vim.VimHandler;
 import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.ScriptSession;
 import org.scijava.ui.swing.script.autocompletion.LanguageServerLanguageSupport;
-import org.scijava.ui.swing.script.autocompletion.ServerHealthListener;
 import org.scijava.util.FileUtils;
 
 /**
@@ -133,9 +136,11 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	private boolean autoCompletionWithoutKey;
 	private String supportStatus;
 	/** What code intelligence this pane has, for the status bar. */
-	private volatile CodeAssistStatus codeAssist;
+	private volatile LanguageSupportStatus languageSupportStatus;
 	/** The completion support currently installed on this pane, if any. */
 	private LanguageSupport installedSupport;
+	/** The session of the language server support installed, if any. */
+	private volatile ScriptSession session;
 	private final ErrorParser errorHighlighter;
 	private final EditorPaneActions actions;
 	private final VimHandler vim = new VimHandler(this);
@@ -179,27 +184,23 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		setClearWhitespaceLinesEnabled(false); // most folks wont't want this set?
 		// If a URL exists in commentaries this allows opening it using ctrl+click 
 		setHyperlinksEnabled(true);
-		addHyperlinkListener(new HyperlinkListener() {
-
-			@Override
-			public void hyperlinkUpdate(final HyperlinkEvent hle) {
-				if (HyperlinkEvent.EventType.ACTIVATED.equals(hle.getEventType())) {
-					try {
-						platformService.open(hle.getURL());
-					}
-					catch (final IOException exc) {
-						//ignored
-					}
-				}
-			}
-		});
+		addHyperlinkListener(hle -> {
+            if (HyperlinkEvent.EventType.ACTIVATED.equals(hle.getEventType())) {
+                try {
+                    platformService.open(hle.getURL());
+                }
+                catch (final IOException exc) {
+                    //ignored
+                }
+            }
+        });
 		// Add support for TODO, FIXME, HACK
 		addParser(new TaskTagParser());
 
 		//NB: Loading of preferences will happen by calling #loadPreferences();
 
 		// Let vim macros type into this pane as if typed by the user.
-		vim.setKeyDispatcher(e -> super.processKeyEvent(e));
+		vim.setKeyDispatcher(super::processKeyEvent);
 
 		// Register recordable actions: TODO this should go to EditorPaneActions
 		getActionMap().put(EditorPaneActions.nextWordAction, wordMovement("Next-Word-Action", +1, false));
@@ -322,15 +323,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	@Override
 	public void setTabSize(final int width) {
 		if (getTabSize() != width) super.setTabSize(width);
-	}
-
-	/**
-	 * Add this {@link EditorPane} with scrollbars to a container.
-	 *
-	 * @param container the container to add this editor pane to.
-	 */
-	public void embedWithScrollbars(final Container container) {
-		container.add(wrappedInScrollbars());
 	}
 
 	/**
@@ -603,9 +595,9 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 				setFileName(file);
 					return;
 				}
-				final StringBuffer string = new StringBuffer();
+				final StringBuilder string = new StringBuilder();
 				try (BufferedReader reader = new BufferedReader(
-						new InputStreamReader(new FileInputStream(file), "UTF-8"))) {
+						new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
 					final char[] buffer = new char[16384];
 					for (;;) {
 						final int count = reader.read(buffer);
@@ -613,7 +605,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 							break;
 					string.append(buffer, 0, count);
 				}
-				reader.close();
 			}
 			try {
 				setText(string.toString());
@@ -715,7 +706,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		String extension = "";
 		if (currentLanguage != null) {
 			final List<String> extensions = currentLanguage.getExtensions();
-			if (extensions.size() > 0) {
+			if (!extensions.isEmpty()) {
 				extension = "." + extensions.get(0);
 			}
 			if (currentLanguage.getLanguageName().equals("Java")) {
@@ -789,6 +780,8 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			installedSupport.uninstall(this);
 			installedSupport = null;
 		}
+		// NB: What its session still says is not heard.
+		session = null;
 	}
 
 	/**
@@ -824,7 +817,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			languageName = language.getLanguageName();
 			final List<String> extensions = language.getExtensions();
 			defaultExtension =
-				extensions.size() == 0 ? "" : ("." + extensions.get(0));
+                    extensions.isEmpty() ? "" : ("." + extensions.get(0));
 		}
 		if (fallBackBaseName != null && fallBackBaseName.endsWith(".txt")) fallBackBaseName =
 			fallBackBaseName.substring(0, fallBackBaseName.length() - 4);
@@ -863,45 +856,44 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 
 		if ("None".equals(languageName) ) {
 			supportStatus = "Active language: None";
-			setCodeAssist(null);
+			setLanguageSupportStatus(null);
 			return; // no need to update console any further
 		}
 		String supportLevel = "SciJava supported";
-		CodeAssistStatus.Backend backend = CodeAssistStatus.Backend.PLUGIN;
+		LanguageSupportStatus.Backend backend = LanguageSupportStatus.Backend.PLUGIN;
 		// Tier 1: a heavy RSTA LanguageSupportPlugin (e.g. the Java parser).
 		support = languageSupportService.getLanguageSupport(currentLanguage);
 
-		// Tier 2: language servers for this language. NB: The diagnosis says
-		// why not, if not; and never throws, even if JAR(s) are broken.
-		final CodeAssistStatus.Servers servers = CodeAssistStatus.servers(
-			languageServerService, pluginService, currentLanguage);
+		// Tier 2: language servers for this language. NB: Finding out never
+		// throws, even if JAR(s) are broken.
+		final Servers servers = servers(languageServerService, pluginService,
+			currentLanguage);
 		if (support == null && servers.ok()) {
 			final ScriptLanguage served = currentLanguage;
 			final LanguageServerLanguageSupport serverSupport =
-				new LanguageServerLanguageSupport(() -> new ScriptSession(
-					languageServerService, served), log, this::getFile);
+				new LanguageServerLanguageSupport(() -> newSession(served), log,
+					this::getFile);
 			serverSupport.setHoverEnabled(hoverEnabled);
 			serverSupport.setDiagnosticsEnabled(diagnosticsEnabled);
-			serverSupport.setHealthListener(healthListener(serverSupport));
 			support = serverSupport;
-			backend = CodeAssistStatus.Backend.SERVER;
+			backend = LanguageSupportStatus.Backend.SERVER;
 		}
 
 		// Tier 3: RSTA's own built-in support for the syntax style.
 		if (support == null) {
 			support = LanguageSupportFactory.get().getSupportFor(styleName);
 			supportLevel = "Legacy supported";
-			backend = CodeAssistStatus.Backend.LEGACY;
+			backend = LanguageSupportStatus.Backend.LEGACY;
 		}
 		// Tier 4: fall back to Java completion, if requested.
 		if (support == null && autoCompletionJavaFallback) {
 			support = languageSupportService.getLanguageSupport(scriptService.getLanguageByName("Java"));
 			supportLevel = "N/A. Using Java as fallback";
-			backend = CodeAssistStatus.Backend.JAVA_FALLBACK;
+			backend = LanguageSupportStatus.Backend.JAVA_FALLBACK;
 		}
-		if (support == null) backend = CodeAssistStatus.Backend.NONE;
-		setCodeAssist(CodeAssistStatus.of(languageName, backend, support,
-			autoCompletionEnabled, autoCompletionWithoutKey, servers));
+		if (support == null) backend = LanguageSupportStatus.Backend.NONE;
+		setLanguageSupportStatus(LanguageSupportStatus.of(languageName, backend,
+			autoCompletionEnabled, servers.misconfigured(), servers.output));
 		if (support != null) {
 			support.setAutoCompleteEnabled(autoCompletionEnabled);
 			support.setAutoActivationEnabled(autoCompletionWithoutKey);
@@ -936,7 +928,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	 * Toggles whether auto-completion should adopt Java completions if the current
 	 * language does not support auto-completion.
 	 * 
-	 * @param value Whether Java should be enabled as fallback language for
+	 * @param enabled Whether Java should be enabled as fallback language for
 	 *                auto-completion
 	 */
 	void setFallbackAutoCompletion(final boolean enabled) {
@@ -1198,8 +1190,11 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	public static final String DIAGNOSTICS_PREFS = "script.editor.Diagnostics";
 	public static final String MARK_OCCURRENCES_PREFS = "script.editor.Occurrences";
 	public static final String VIM_PREFS = "script.editor.Vim";
-	/** Property fired as the code intelligence status changes. */
-	static final String CODE_ASSIST_PROPERTY = "codeAssistStatus";
+	/**
+	 * Property fired as the code intelligence status changes (e.g. as its
+	 * language server reports progress).
+	 */
+	static final String LANGUAGE_SUPPORT_PROPERTY = "languageSupportStatus";
 	public static final String FOLDERS_PREFS = "script.editor.folders";
 	public static final int DEFAULT_TAB_SIZE = 4;
 	public static final String DEFAULT_THEME = "default";
@@ -1306,45 +1301,118 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	}
 
 	/** What code intelligence this pane has, or null if no language. */
-	CodeAssistStatus getCodeAssistStatus() {
-		return codeAssist;
+	LanguageSupportStatus getLanguageSupportStatus() {
+		return languageSupportStatus;
 	}
 
-	/** Shows a new status, firing a {@code codeAssistStatus} change. */
-	private void setCodeAssist(final CodeAssistStatus status) {
-		final CodeAssistStatus old = codeAssist;
-		codeAssist = status;
-		firePropertyChange(CODE_ASSIST_PROPERTY, old, status);
+	/** Shows a new status, firing a {@code languageSupportStatus} change. */
+	private void setLanguageSupportStatus(final LanguageSupportStatus status) {
+		final LanguageSupportStatus old = languageSupportStatus;
+		languageSupportStatus = status;
+		firePropertyChange(LANGUAGE_SUPPORT_PROPERTY, old, status);
 	}
 
 	/**
-	 * Hears the servers of the given support, while it is the one installed:
-	 * their failures (and recoveries) become this pane's status.
+	 * Starts a session about this pane's script, in the given language, for its
+	 * language server support to install: what the session says of its server
+	 * becomes part of this pane's code intelligence status.
 	 */
-	private ServerHealthListener healthListener(final LanguageSupport mine) {
-		return new ServerHealthListener() {
+	private ScriptSession newSession(final ScriptLanguage language) {
+		final ScriptSession s = new ScriptSession(languageServerService,
+			language);
+		session = s;
+		s.setStatusListener(connection -> serverChanged(s, c -> c.withConnection(
+			connection)));
+		s.setProgressListener(progress -> serverChanged(s, c -> c.withProgress(
+			progress)));
+		return s;
+	}
 
-			@Override
-			public void failed(final String what, final Throwable cause) {
-				SwingUtilities.invokeLater(() -> {
-					final CodeAssistStatus s = codeAssist;
-					if (installedSupport == mine && s != null) setCodeAssist(s.failed(
-						what, cause));
-				});
+	/**
+	 * Applies news of a session's server to this pane's code intelligence
+	 * status (on the event dispatch thread, in the order heard), while that
+	 * session is this pane's.
+	 */
+	private void serverChanged(final ScriptSession from,
+		final UnaryOperator<LanguageSupportStatus> news)
+	{
+		SwingUtilities.invokeLater(() -> {
+			if (session == from && languageSupportStatus != null) {
+				setLanguageSupportStatus(news.apply(languageSupportStatus));
 			}
+		});
+	}
 
-			@Override
-			public void answered() {
-				// NB: Cheap check first, as this is heard with each completion.
-				final CodeAssistStatus now = codeAssist;
-				if (now == null || now.failure == null) return;
-				SwingUtilities.invokeLater(() -> {
-					final CodeAssistStatus s = codeAssist;
-					if (installedSupport == mine && s != null) setCodeAssist(s
-						.recovered());
-				});
+	/**
+	 * Whether language servers can serve a script language: its dialect, the
+	 * server plugin for the dialect's output language, and whether any such
+	 * plugins are installed but cannot be loaded.
+	 */
+	static final class Servers {
+
+		/** The dialect of the language, or null if none. */
+		ScriptDialect dialect;
+		/** The LSP language the dialect makes scripts into, or null. */
+		String output;
+		/** Whether a server plugin serves {@link #output}. */
+		boolean served;
+		/** Why asking the service failed unexpectedly, or null. */
+		Throwable error;
+		/** Whether plugins are installed but not loadable: a likely cause of trouble. */
+		boolean broken;
+
+		/** Whether the language is served by language servers. */
+		boolean ok() {
+			return served && error == null;
+		}
+
+		/**
+		 * Whether something is half-installed: a dialect without a server, or
+		 * plugins that do not load.
+		 */
+		boolean misconfigured() {
+			return error != null || broken || dialect != null && !served;
+		}
+	}
+
+	/**
+	 * Finds out whether language servers can serve a script language. Never
+	 * throws: a broken installation is what this detects.
+	 */
+	static Servers servers(final LanguageServerService service,
+		final PluginService plugins, final ScriptLanguage language)
+	{
+		final Servers s = new Servers();
+		checkLoadable(plugins, ScriptDialect.class, s);
+		checkLoadable(plugins, LanguageServerPlugin.class, s);
+		try {
+			try {
+				s.dialect = service.dialect(language);
 			}
-		};
+			catch (final IllegalArgumentException exc) {
+				// NB: The language has no dialect.
+			}
+			if (s.dialect == null) return s;
+			s.output = s.dialect.outputLanguage();
+			s.served = service.supports(s.output);
+		}
+		catch (final RuntimeException | LinkageError exc) {
+			s.error = exc;
+		}
+		return s;
+	}
+
+	/** Notes whether any installed plugin of a type does not load. */
+	private static <P extends SciJavaPlugin> void checkLoadable(
+		final PluginService plugins, final Class<P> type, final Servers s)
+	{
+		try {
+			for (final PluginInfo<P> info : plugins.getPluginsOfType(type))
+				info.loadClass();
+		}
+		catch (final InstantiableException | RuntimeException | LinkageError exc) {
+			s.broken = true;
+		}
 	}
 
 	void openLinkInBrowser(String link) {
@@ -1458,8 +1526,6 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 
 		String getLinkAtCursor() {
 			String text = getWordAtCursor();
-			if (text == null)
-				return null;
 			final Matcher m = pattern.matcher(text);
 			return (m.find()) ? m.group() : null;
 		}

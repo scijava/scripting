@@ -34,18 +34,32 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import javax.script.ScriptEngine;
 
+import org.eclipse.lsp4j.ClientCapabilities;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
+import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.MessageActionItem;
+import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.ProgressParams;
+import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.ShowMessageRequestParams;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.WindowClientCapabilities;
+import org.eclipse.lsp4j.WorkDoneProgressBegin;
+import org.eclipse.lsp4j.WorkDoneProgressCreateParams;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
+import org.eclipse.lsp4j.services.LanguageClient;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -55,6 +69,8 @@ import org.scijava.lsp.LanguageServerService;
 import org.scijava.lsp.Positions;
 import org.scijava.lsp.ScriptDialect;
 import org.scijava.lsp.ScriptSession;
+import org.scijava.lsp.ConnectionStatus;
+import org.scijava.lsp.WorkDoneProgress;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.plugin.Plugin;
 import org.scijava.script.AbstractScriptLanguage;
@@ -270,6 +286,236 @@ public class JythonLanguageServerTest {
 		// None outside calls.
 		final SignatureHelp none = help("x = 1");
 		assertTrue(none == null || none.getSignatures().isEmpty());
+	}
+
+	/**
+	 * Tests that a Jython session starts once its Python server has: showing
+	 * the Python server's start as progress of its own as it starts.
+	 */
+	@Test
+	public void testStatus() throws Exception {
+		final List<List<WorkDoneProgress>> progress = new CopyOnWriteArrayList<>();
+		try (ScriptSession session = session(new Environment())) {
+			session.setProgressListener(progress::add);
+			// NB: Answered once the server started (or failed to).
+			session.completion("x = 1\nx", 7).get(30, TimeUnit.SECONDS);
+			assertEquals(ConnectionStatus.CONNECTED, session.status());
+			assertTrue(progress.stream().anyMatch(p -> p.stream().anyMatch(
+				t -> t.title().equals("Starting python language server"))), progress
+					.toString());
+		}
+	}
+
+	/**
+	 * Tests that writing stubs is shown as one progress while the writer is
+	 * busy, naming the package being written: first one a script imports, then
+	 * any it refers to (those not already written by earlier tests); and is no
+	 * longer shown once all are written.
+	 * <p>
+	 * NB: Of JDK packages, as the class index finds classes only in JARs (and
+	 * the runtime), not the tests' own. No other test asks for these, so their
+	 * stubs are written here, not found already (in the same JVM).
+	 * </p>
+	 */
+	@Test
+	public void testStubProgress() throws Exception {
+		// Choose some package that wasn't imported before
+		final String imported = "javax.sound.midi";
+		final String script = "from " + imported +
+				" import Instrument\nInstrument.";
+
+		final List<List<WorkDoneProgress>> progress = new CopyOnWriteArrayList<>();
+		try (ScriptSession session = session(new Environment())) {
+			session.setProgressListener(progress::add);
+			// Wait for (a) the completion to return and (b) for the stubs
+			session.completion(script, script.length()).get(30, TimeUnit.SECONDS);
+			waitFor(() -> !progress.isEmpty() && stubProgress(progress.get(progress
+				.size() - 1)) == null);
+
+			// First the imported package was stubbed out
+			final int first = indexOf(progress, p -> writes(p, imported));
+			assertTrue(first >= 0, progress.toString());
+
+			// And then only stub writing (of all unwritten packages it refers to)
+			final String writing = JythonLanguageServer.STUB_PROGRESS + ": ";
+			for (int i = first; i < progress.size() - 1; i++) {
+				final WorkDoneProgress t = stubProgress(progress.get(i));
+				assertNotNull(t, progress.toString());
+				assertTrue(t.toString().startsWith(writing), progress.toString());
+			}
+			// ...until it finished, still connected
+			assertEquals(ConnectionStatus.CONNECTED, session.status());
+		}
+	}
+
+	/**
+	 * Tests that the server begins the progress of writing stubs only for a
+	 * client which said it hears progress ({@code window.workDoneProgress}), as
+	 * LSP says; and, for one which did, only once it created the token.
+	 * <p>
+	 * NB: How stubs are written as a script is opened (and their progress
+	 * shown) is tested by {@link #testStubProgress}.
+	 * </p>
+	 */
+	@Test
+	public void testProgressOnlyIfHeard() throws Exception {
+		// A client not specifying progress support does not hear progress
+		final ClientCapabilities capabilities = new ClientCapabilities();
+		final InitializeParams params = new InitializeParams();
+		params.setCapabilities(capabilities);
+		final RecordingClient unsaid = progressOf(params);
+		assertTrue(unsaid.created().isEmpty(), unsaid.heard.toString());
+		assertTrue(unsaid.stubBegins().isEmpty(), unsaid.heard.toString());
+
+		// A client denying progress support does not hear progress
+		final WindowClientCapabilities window = new WindowClientCapabilities();
+		window.setWorkDoneProgress(false);
+		capabilities.setWindow(window);
+		final RecordingClient deaf = progressOf(params);
+		assertTrue(deaf.created().isEmpty(), deaf.heard.toString());
+		assertTrue(deaf.stubBegins().isEmpty(), deaf.heard.toString());
+
+		// A client specifying progress support does hear progress
+		window.setWorkDoneProgress(true);
+		final RecordingClient hearing = progressOf(params);
+		final List<ProgressParams> begins = hearing.stubBegins();
+		assertEquals(1, begins.size(), hearing.heard.toString());
+		// ...once its token was created.
+		// NB: Among others, perhaps: the Python server's own are created through it too.
+		final ProgressParams begin = begins.get(0);
+		final int createdAt = hearing.heard.indexOf(
+			new WorkDoneProgressCreateParams(begin.getToken()));
+		assertTrue(createdAt >= 0 && createdAt < hearing.heard.indexOf(begin),
+			hearing.heard.toString());
+	}
+
+	/**
+	 * Tells a server initialized with the given parameters that a package's
+	 * stubs are being written, and then that no more are.
+	 *
+	 * @return What the server told the client.
+	 */
+	private static RecordingClient progressOf(final InitializeParams params)
+		throws Exception
+	{
+		final RecordingClient client = new RecordingClient();
+		final JythonLanguageServer server = new JythonLanguageServer(
+			new Environment(), context.service(LanguageServerService.class));
+		try {
+			server.connect(client);
+			server.initialize(params).get(60, TimeUnit.SECONDS);
+			server.stubsWriting("some.pkg", 0);
+			server.stubsIdle();
+		}
+		finally {
+			server.shutdown().get(30, TimeUnit.SECONDS);
+		}
+		return client;
+	}
+
+	/**
+	 * A client that records, in order, the progress tokens it is asked to create
+	 * ({@link WorkDoneProgressCreateParams}) and the progress it is told of
+	 * ({@link ProgressParams}).
+	 */
+	private static class RecordingClient implements LanguageClient {
+
+		final List<Object> heard = new CopyOnWriteArrayList<>();
+
+		/** The progress tokens created. */
+		List<Either<String, Integer>> created() {
+			return heard.stream() //
+				.filter(WorkDoneProgressCreateParams.class::isInstance) //
+				.map(p -> ((WorkDoneProgressCreateParams) p).getToken()) //
+				.collect(Collectors.toList());
+		}
+
+		/** The progress of writing stubs begun. */
+		List<ProgressParams> stubBegins() {
+			return heard.stream() //
+				.filter(ProgressParams.class::isInstance) //
+				.map(ProgressParams.class::cast) //
+				.filter(p -> {
+					final Object note = p.getValue().getLeft();
+					return note instanceof WorkDoneProgressBegin &&
+						JythonLanguageServer.STUB_PROGRESS.equals(
+							((WorkDoneProgressBegin) note).getTitle());
+				}).collect(Collectors.toList());
+		}
+
+		@Override
+		public CompletableFuture<Void> createProgress(
+			final WorkDoneProgressCreateParams params)
+		{
+			heard.add(params);
+			return CompletableFuture.completedFuture(null);
+		}
+
+		@Override
+		public void notifyProgress(final ProgressParams params) {
+			heard.add(params);
+		}
+
+		@Override
+		public void telemetryEvent(final Object object) {}
+
+		@Override
+		public void publishDiagnostics(final PublishDiagnosticsParams params) {}
+
+		@Override
+		public void showMessage(final MessageParams params) {}
+
+		@Override
+		public CompletableFuture<MessageActionItem> showMessageRequest(
+			final ShowMessageRequestParams params)
+		{
+			return CompletableFuture.completedFuture(null);
+		}
+
+		@Override
+		public void logMessage(final MessageParams params) {}
+	}
+
+	/** The progress of writing stubs, among some progress; or null if none. */
+	private static WorkDoneProgress stubProgress(
+		final List<WorkDoneProgress> progress)
+	{
+		return progress.stream().filter(t -> t.title().equals(
+			JythonLanguageServer.STUB_PROGRESS)).findFirst().orElse(null);
+	}
+
+	/**
+	 * Whether the progress of writing stubs, among some progress, says it
+	 * writes the given package: e.g. "a.b", or "a.b (2 more queued)"; but not
+	 * "a.b.c".
+	 */
+	private static boolean writes(final List<WorkDoneProgress> progress,
+		final String pkg)
+	{
+		final WorkDoneProgress t = stubProgress(progress);
+		final String m = t == null ? null : t.message().orElse(null);
+		return m != null && (m.equals(pkg) || m.startsWith(pkg + " ("));
+	}
+
+	/** The first index of progress that matches; or -1 if none. */
+	private static int indexOf(final List<List<WorkDoneProgress>> progress,
+		final java.util.function.Predicate<List<WorkDoneProgress>> matches)
+	{
+		for (int i = 0; i < progress.size(); i++) {
+			if (matches.test(progress.get(i))) return i;
+		}
+		return -1;
+	}
+
+	/** Waits (at most 10 seconds) until the condition holds. */
+	private static void waitFor(final java.util.function.BooleanSupplier holds)
+		throws InterruptedException
+	{
+		final long deadline = System.currentTimeMillis() + 10_000;
+		while (!holds.getAsBoolean()) {
+			assertTrue(System.currentTimeMillis() < deadline, "Timed out");
+			Thread.sleep(10);
+		}
 	}
 
 	// -- Helper methods --

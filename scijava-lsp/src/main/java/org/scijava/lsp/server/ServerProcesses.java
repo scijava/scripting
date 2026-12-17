@@ -34,12 +34,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 import org.eclipse.lsp4j.services.LanguageServer;
@@ -70,6 +72,9 @@ final class ServerProcesses {
 
 	/** How many servers may run at once, by default. */
 	private static final int MAX = Integer.getInteger("scijava.lsp.max", 4);
+
+	private static final BiConsumer<String, OptionalInt> IGNORE_PROGRESS = (
+		message, percentage) -> {};
 
 	private final ServerLauncher launcher;
 	private final Logger log;
@@ -221,6 +226,13 @@ final class ServerProcesses {
 		/** When the current process failed to start; -1 if it did not. */
 		private long failed = -1;
 
+		/** All progress listeners for this slot's initialization */
+		private final List<BiConsumer<String, OptionalInt>> waiters =
+			new ArrayList<>();
+		/** What starting the current process last reported; null if nothing. */
+		private String reported;
+		private OptionalInt reportedPercentage = OptionalInt.empty();
+
 		private Slot(final Environment env) {
 			this.env = env;
 		}
@@ -232,6 +244,22 @@ final class ServerProcesses {
 		 *         servers were shut down.
 		 */
 		CompletableFuture<ServerProcess> process() {
+			return process(IGNORE_PROGRESS);
+		}
+
+		/**
+		 * Gets the process, starting it if needed. Never blocks.
+		 *
+		 * @param progress Where to provide progress updates
+		 * @return The process, once started; fails if it could not be, or if all
+		 *         servers were shut down.
+		 */
+		CompletableFuture<ServerProcess> process(
+			final BiConsumer<String, OptionalInt> progress)
+		{
+			final CompletableFuture<ServerProcess> s;
+			final String message;
+			final OptionalInt percentage;
 			synchronized (ServerProcesses.this) {
 				// NB: Shut down? Then no starter to start one, nor slots to keep it.
 				if (shutdown) {
@@ -240,14 +268,32 @@ final class ServerProcesses {
 				}
 				// NB: Replaced while this one had no process? Ask that one.
 				final Slot known = slots.get(env);
-				if (known != null && known != this) return known.process();
-				if (server != null && usable(clock.getAsLong())) return server;
-				stop();
-				start();
-				slots.put(env, this);
-				evict(this);
-				return server;
+				if (known != null && known != this) return known.process(progress);
+				if (server == null || !usable(clock.getAsLong())) {
+					stop();
+					start();
+					slots.put(env, this);
+					evict(this);
+				}
+				s = server;
+				// NB: No progress to tell? Then no waiter to note (nor forget).
+				if (s.isDone() || progress == IGNORE_PROGRESS) return s;
+				waiters.add(progress);
+				message = reported;
+				percentage = reportedPercentage;
 			}
+			s.whenComplete((p, exc) -> {
+				synchronized (ServerProcesses.this) {
+					waiters.remove(progress);
+				}
+			});
+			if (message != null) tell(progress, message, percentage);
+			return s;
+		}
+
+		/** The LSP language of the process, e.g. {@code python}. */
+		String language() {
+			return launcher.language();
 		}
 
 		/** Gets the process, if started and alive. Never starts one. */
@@ -257,6 +303,39 @@ final class ServerProcesses {
 				if (known != null && known != this) return known.running();
 				final ServerProcess s = started();
 				return s != null && s.isAlive() ? Optional.of(s) : Optional.empty();
+			}
+		}
+
+		/**
+		 * Notes what starting the given process reports, telling those waiting
+		 * on it; unless it was replaced since.
+		 */
+		private void report(final CompletableFuture<ServerProcess> s,
+			final String message, final OptionalInt percentage)
+		{
+			if (message == null) return;
+			final List<BiConsumer<String, OptionalInt>> told;
+			synchronized (ServerProcesses.this) {
+				if (server != s || s.isDone()) return;
+				reported = message;
+				reportedPercentage = percentage;
+				told = new ArrayList<>(waiters);
+			}
+			// NB: Not with the lock held, as waiters tell others in turn.
+			for (final BiConsumer<String, OptionalInt> w : told) {
+				tell(w, message, percentage);
+			}
+		}
+
+		/** Tells a waiter how starting goes, lest it break the start. */
+		private void tell(final BiConsumer<String, OptionalInt> waiter,
+			final String message, final OptionalInt percentage)
+		{
+			try {
+				waiter.accept(message, percentage);
+			}
+			catch (final RuntimeException exc) {
+				log.debug("Start progress listener failed", exc);
 			}
 		}
 
@@ -272,12 +351,16 @@ final class ServerProcesses {
 			failed = -1;
 			final CompletableFuture<ServerProcess> s = new CompletableFuture<>();
 			server = s;
+			reported = null;
+			reportedPercentage = OptionalInt.empty();
+			final BiConsumer<String, OptionalInt> progress = (message,
+				percentage) -> report(s, message, percentage);
 			starter.execute(() -> {
 				try {
 					log.debug("Starting " + launcher.language() +
 						" language server for " + env);
 					final ServerProcess p = ServerProcess.start(launcher, env, log,
-						INIT_TIMEOUT);
+						INIT_TIMEOUT, progress);
 					if (!s.complete(p)) {
 						// Already failed by a shutdown, so no one else will stop it.
 						p.shutdown();

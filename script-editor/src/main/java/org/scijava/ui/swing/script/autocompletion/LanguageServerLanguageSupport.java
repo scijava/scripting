@@ -32,6 +32,8 @@ package org.scijava.ui.swing.script.autocompletion;
 import java.io.File;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 import javax.swing.event.DocumentEvent;
@@ -50,19 +52,29 @@ import org.scijava.log.Logger;
  * {@code org.scijava.lsp.LanguageServerService}): completion with
  * parameter assistance, documentation on hover, problems as squiggles, and
  * signatures as a call is typed. The session is told the script's text on
- * install and with each edit, and closed on uninstall.
+ * install and with each edit, and closed on uninstall (in the background).
  *
  * @author Curtis Rueden
  * @author Gabriel Selzer
  */
 public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 
+	/**
+	 * Where sessions are closed: off the UI thread, as closing one may wait for
+	 * its server (e.g. still starting, for up to 10 seconds).
+	 */
+	private static final ExecutorService CLOSER = Executors.newCachedThreadPool(
+		r -> {
+			final Thread t = new Thread(r, "Script Editor language server shutdown");
+			t.setDaemon(true);
+			return t;
+		});
+
 	private final Supplier<ScriptSession> sessions;
 	private final Logger log;
 	private final Supplier<File> file;
 	private boolean hoverEnabled = true;
 	private boolean diagnosticsEnabled = true;
-	private ServerHealthListener health;
 
 	/** What was installed in each text area, to uninstall. */
 	private final Map<RSyntaxTextArea, Installed> installed =
@@ -71,7 +83,9 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 	/**
 	 * @param sessions Starts a session about the script, for each text area
 	 *          this is installed in (e.g.
-	 *          {@code () -> new ScriptSession(servers, language)}).
+	 *          {@code () -> new ScriptSession(servers, language)}), e.g. with
+	 *          listeners of its status and progress: they are heard until it
+	 *          is uninstalled.
 	 * @param log Where to report problems, or null.
 	 * @param file Supplies the file of the script being edited (or null if
 	 *          unsaved).
@@ -103,14 +117,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		diagnosticsEnabled = enabled;
 	}
 
-	/**
-	 * Sets a listener which hears whether the servers fail, e.g. to show it.
-	 * Applies to later installs.
-	 */
-	public void setHealthListener(final ServerHealthListener health) {
-		this.health = health;
-	}
-
 	@Override
 	public void install(final RSyntaxTextArea textArea) {
 		final ScriptSession session = sessions.get();
@@ -118,7 +124,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		final SciJavaCompletionProvider provider = new SciJavaCompletionProvider(
 			session);
 		provider.setLogger(log);
-		provider.setHealthListener(health);
 		final AutoCompletion ac = new SciJavaAutoCompletion(provider);
 		ac.setAutoCompleteEnabled(isAutoCompleteEnabled());
 		ac.setAutoActivationEnabled(isAutoActivationEnabled());
@@ -131,7 +136,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		final Installed extras = new Installed(session);
 		if (hoverEnabled) {
 			final HoverToolTipSupplier hover = new HoverToolTipSupplier(session, log);
-			hover.setHealthListener(health);
 			textArea.setToolTipSupplier(hover);
 		}
 		if (diagnosticsEnabled) {
@@ -170,7 +174,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 				catch (final Exception | LinkageError exc) {
 					// NB: Never let a misbehaving server break the editor.
 					if (log != null) log.debug("Document sync failed", exc);
-					if (health != null) health.failed("Sending the script to the server", exc);
 				}
 			}
 		};
@@ -181,7 +184,6 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		}
 		catch (final Exception | LinkageError exc) {
 			if (log != null) log.debug("Document sync failed", exc);
-			if (health != null) health.failed("Sending the script to the server", exc);
 		}
 	}
 
@@ -196,13 +198,21 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		}
 		if (extras.parser != null) textArea.removeParser(extras.parser);
 		if (extras.popup != null) extras.popup.uninstall();
-		// Let the servers release what they keep for this script.
-		try {
-			extras.session.close();
-		}
-		catch (final Exception | LinkageError exc) {
-			if (log != null) log.debug("Document close failed", exc);
-		}
+		// Let the servers release what they keep for this script. NB: Stop
+		// hearing the session first, so nothing it says reaches the editor after
+		// this; then close it in the background, as that may wait for its server.
+		final ScriptSession session = extras.session;
+		session.setStatusListener(null);
+		session.setProgressListener(null);
+		session.setDiagnosticsListener(null);
+		CLOSER.execute(() -> {
+			try {
+				session.close();
+			}
+			catch (final Exception | LinkageError exc) {
+				if (log != null) log.debug("Document close failed", exc);
+			}
+		});
 	}
 
 	private static final class Installed {

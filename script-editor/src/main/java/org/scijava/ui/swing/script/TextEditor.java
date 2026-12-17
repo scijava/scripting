@@ -104,11 +104,13 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipException;
 
 import javax.script.ScriptEngine;
 import javax.script.ScriptException;
 import javax.swing.*;
+import javax.swing.border.Border;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
 import javax.swing.event.DocumentEvent;
@@ -137,6 +139,7 @@ import org.fife.ui.rtextarea.RTextAreaEditorKit.SetWritableAction;
 import org.scijava.Context;
 import org.scijava.app.AppService;
 import org.scijava.batch.BatchService;
+import org.scijava.lsp.WorkDoneProgress;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.command.CommandService;
 import org.scijava.event.ContextDisposingEvent;
@@ -282,7 +285,7 @@ public class TextEditor extends JFrame implements ActionListener,
 	private static final String CONSOLE_WRAP_PREFS = "script.editor.ConsoleWrap";
 	private static final String REPL_WRAP_PREFS = "script.editor.ReplWrap";
 	private static final String SIDE_TAB_PREFS = "script.editor.SideTab";
-	private JButton statusPos, statusLang, statusAssist;
+	private JButton statusPos, statusLang, statusSupport;
 	private JToggleButton statusSide, statusBelow, statusRight, statusRepl, statusVimToggle;
 	private int sideLastLocation = -1;
 	private final JMenu languageMenu;
@@ -341,6 +344,24 @@ public class TextEditor extends JFrame implements ActionListener,
 			}
 		});
 	};
+	private final JPopupMenu languageSupportPopup = new JPopupMenu() {
+
+		@Override
+		public Dimension getPreferredSize() {
+			final Dimension size = super.getPreferredSize();
+			// Fix the width to prevent flickering sizes
+			size.width = 320;
+			return size;
+		}
+	};
+	private final JLabel languageSupportPopupTitle = new JLabel();
+	private final JLabel languageSupportPopupState = new JLabel();
+	/** Mapping of WorkDoneProgress tokens to Progress Bar rows */
+	private final Map<String, TaskRow> taskRows = new LinkedHashMap<>();
+	/** Updates the open popup at most this often */
+	private final Timer languageSupportPopupTimer = new Timer(150, e -> {
+		if (languageSupportPopup.isVisible()) syncLanguageSupportPopup(); // closed meanwhile: updated when shown
+	});
 
 	@Parameter
 	private Context context;
@@ -384,9 +405,16 @@ public class TextEditor extends JFrame implements ActionListener,
 	// Debounced: dividers and resizing fire many events per gesture, edits one per key
 	private final Timer layoutSaveTimer = new Timer(300, e -> saveWindowSizeToPrefs());
 	private final Timer titleTimer = new Timer(200, e -> setTitle());
+	/** Turns the code intelligence spinner, while the active editor's servers are busy. */
+	private final Timer supportSpinTimer = new Timer(80, e -> {
+		// repaint the icons
+		if (statusSupport != null) statusSupport.repaint();
+		if (languageSupportPopup.isVisible()) languageSupportPopupState.repaint();
+	});
 	{
 		layoutSaveTimer.setRepeats(false);
 		titleTimer.setRepeats(false);
+		languageSupportPopupTimer.setRepeats(false);
 	}
 	private final OutlineTreePanel sourceTreePanel;
 	protected final CommandPalette cmdPalette;
@@ -853,6 +881,9 @@ public class TextEditor extends JFrame implements ActionListener,
 		mbar.add(cmdPalette.getMenuButton());
 
 		// -- END MENUS --
+
+		// The code intelligence popup (its rows are added as it is shown)
+		languageSupportPopupTitle.putClientProperty(FlatClientProperties.STYLE, "font: bold");
 
 		// add tab-related listeners
 		tabbed.addChangeListener(this);
@@ -2134,11 +2165,14 @@ public class TextEditor extends JFrame implements ActionListener,
 			final JPopupMenu menu = languageMenu.getPopupMenu();
 			menu.show(statusLang, 0, -menu.getPreferredSize().height); // opens upwards: the bar is at the bottom
 		});
-		statusAssist = new JButton();
-		statusAssist.setFocusable(false);
-		statusAssist.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
-		statusAssist.setVisible(false);
-		statusAssist.addActionListener(e -> showCodeAssistReport());
+		statusSupport = new JButton();
+		statusSupport.setFocusable(false);
+		statusSupport.setVisible(false);
+		statusSupport.addActionListener(e -> {
+			// Update the popup and then show it
+			syncLanguageSupportPopup();
+			languageSupportPopup.show(statusSupport, 0, -languageSupportPopup.getPreferredSize().height);
+		});
 		statusWrap = new JButton("Wrap: Off");
 		statusWrap.setToolTipText("Line wrapping. Click for options");
 		statusWrap.setFocusable(false);
@@ -2243,8 +2277,13 @@ public class TextEditor extends JFrame implements ActionListener,
 		bar.add(statusVimToggle);
 		bar.add(statusRepl);
 		bar.add(statusPos);
+		// Shows dependence between statusSupport and statusLang - changing the language will
+		// change the langauge support
+		final ButtonGroup langGroup = new ButtonGroup();
+		langGroup.add(statusSupport);
+		langGroup.add(statusLang);
+		bar.add(statusSupport);
 		bar.add(statusLang);
-		bar.add(statusAssist);
 		bar.add(statusWrap);
 		bar.add(statusTab);
 		bar.setAlignmentX(Component.LEFT_ALIGNMENT); // same as body (JSplitPane), or BoxLayout shifts the body
@@ -2396,35 +2435,152 @@ public class TextEditor extends JFrame implements ActionListener,
 		if (c != null) statusVim.setForeground(c);
 	}
 
-	/** Shows the code intelligence status of the active editor (hidden if no language) */
-	private void syncCodeAssist(final CodeAssistStatus status) {
-		if (statusAssist == null) return;
-		statusAssist.setVisible(status != null);
-		if (status == null) return;
-		statusAssist.setIcon(Icons.codeAssist(status.level));
-		statusAssist.setToolTipText("<html>" + escapeHtml(status.summary()) + "<br><small>Click for details</small>");
+	/**
+	 * Shows the code intelligence status of the active editor (hidden if no
+	 * language), with what its language server is doing.
+	 */
+	private void syncLanguageSupport(final LanguageSupportStatus status) {
+		if (statusSupport == null) return;
+		statusSupport.setVisible(status != null);
+		// NB: A busy status spins: its icon turns as it is repainted.
+		if (status != null && status.isBusy()) supportSpinTimer.start();
+		else supportSpinTimer.stop();
+		// Ensure language server status updates if visible
+		if (languageSupportPopup.isVisible() && !languageSupportPopupTimer.isRunning()) languageSupportPopupTimer.start();
+		if (status == null) {
+			languageSupportPopup.setVisible(false); // its button is gone
+			return;
+		}
+		statusSupport.setIcon(Icons.languageSupport(status));
+		final StringBuilder tip = new StringBuilder("<html>").append(escapeHtml(status.summary()));
+		final List<String> tasks = status.tasks();
+		if (tasks.size() > 1) for (final String t : tasks) tip.append("<br>&bull; ").append(escapeHtml(t));
+		statusSupport.setToolTipText(tip.append("<br><small>Click for details</small>").toString());
 	}
 
 	/**
-	 * Hears a change of the code intelligence of a tab's editor: shown if the
-	 * tab is the active one, and announced if it just broke.
+	 * Updates {@link #languageSupportPopup} to reflect the active editor's code intelligence status
 	 */
-	void codeAssistChanged(final TextEditorTab tab, final CodeAssistStatus old, final CodeAssistStatus now) {
-		if (tabbed.getSelectedComponent() != tab) return;
-		syncCodeAssist(now);
-		final boolean broke = now != null && now.level == CodeAssistStatus.Level.ERROR
-				&& (old == null || old.level != CodeAssistStatus.Level.ERROR
-						|| old.languageName != null && !old.languageName.equals(now.languageName));
-		if (broke) showTemporaryStatus(now.summary() + " (click the red icon next to the language for details)",
-				8000, Icons.error(statusText));
+	private void syncLanguageSupportPopup() {
+		// NB: Null if no language (the popup is hidden then).
+		final LanguageSupportStatus status = getEditorPane().getLanguageSupportStatus();
+		languageSupportPopupTitle.setText("Language Support: " + (status == null ? "Unavailable" : status.languageName));
+		languageSupportPopupState.setText(status == null ? "No language" : status.state());
+		// NB: A spinner while busy, turned by the supportSpinTimer, as on the button.
+		languageSupportPopupState.setIcon(status == null ? null : Icons.languageSupport(status));
+
+		final List<WorkDoneProgress> tasks = status == null ? Collections.emptyList() : status.progress();
+		// Tasks begun or ended: keep the rows of those still going, in the order they began.
+		final List<String> tokens = tasks.stream().map(WorkDoneProgress::token).collect(Collectors.toList());
+		final boolean changed = !tokens.equals(new ArrayList<>(taskRows.keySet()));
+		if (changed) {
+			final Map<String, TaskRow> rows = new LinkedHashMap<>();
+			for (final String token : tokens) {
+				final TaskRow row = taskRows.get(token);
+				rows.put(token, row != null ? row : new TaskRow());
+			}
+			taskRows.clear();
+			taskRows.putAll(rows);
+		}
+		for (final WorkDoneProgress task : tasks) taskRows.get(task.token()).display(task);
+
+		if (changed || languageSupportPopup.getComponentCount() == 0) layoutLanguageSupportPopup();
 	}
 
-	/** Shows what code intelligence the active editor has, and why */
-	private void showCodeAssistReport() {
-		final CodeAssistStatus status = getEditorPane().getCodeAssistStatus();
-		if (status == null) return;
-		showHTMLDialog("Code Intelligence: " + status.languageName, status.report());
+	/**
+	 * A task of the code intelligence popup: its title (and how far along it is,
+	 * if known), then what it is doing now, above a thin progress bar. It fills
+	 * the popup's width; text too long for it is cut short (with "..."), all of
+	 * it being in the tooltip.
+	 */
+	private static final class TaskRow extends JPanel {
+
+		private final JLabel title = new JLabel();
+		private final JLabel percentage = new JLabel();
+		private final JLabel message = new JLabel();
+		private final JProgressBar bar = new JProgressBar(0, 100); // NB: no text painted, so FlatLaf draws it thin
+
+		TaskRow() {
+			super(new BorderLayout(0, 2));
+			setOpaque(false);
+			final JPanel heading = new JPanel(new BorderLayout(8, 0));
+			heading.setOpaque(false);
+			heading.add(title, BorderLayout.CENTER);
+			heading.add(percentage, BorderLayout.EAST);
+			percentage.setForeground(GuiUtils.secondaryColor());
+			message.setForeground(GuiUtils.secondaryColor());
+			message.putClientProperty(FlatClientProperties.STYLE, "font: -1");
+			add(heading, BorderLayout.NORTH);
+			add(message, BorderLayout.CENTER);
+			add(bar, BorderLayout.SOUTH);
+		}
+
+		/**
+		 * Shows the task as it is now. NB: Setting what a component already shows
+		 * changes nothing (no repaint, nor restarted animation).
+		 */
+		void display(final WorkDoneProgress task) {
+			// NB: Never empty, so that each line keeps its height, and the popup its size.
+			title.setText(task.title().isEmpty() ? " " : task.title());
+			message.setText(task.message().filter(s -> !s.isEmpty()).orElse(" "));
+			percentage.setText(task.percentage().isPresent() ? task.percentage().getAsInt() + "%" : "");
+			bar.setIndeterminate(task.percentage().isEmpty());
+			task.percentage().ifPresent(bar::setValue);
+			setToolTipText(task.toString());
+		}
 	}
+
+	/** Lays out the code intelligence popup anew: its heading, then a row per task. */
+	private void layoutLanguageSupportPopup() {
+		// NB: The margin menu items have, which plain components lack.
+		Insets m = UIManager.getInsets("MenuItem.margin");
+		if (m == null) m = new Insets(2, 6, 2, 6);
+		final Border margin = BorderFactory.createEmptyBorder(m.top, m.left, m.bottom, m.right);
+		// NB: All aligned left. The popup lines up its children's alignment points, and a label's is
+		// its left edge, but a panel's its center: mixed, the heading would start mid-row.
+		languageSupportPopup.removeAll();
+		languageSupportPopupTitle.setBorder(margin);
+		languageSupportPopupTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+		languageSupportPopup.add(languageSupportPopupTitle);
+		languageSupportPopupState.setBorder(margin);
+		languageSupportPopupState.setAlignmentX(Component.LEFT_ALIGNMENT);
+		languageSupportPopup.add(languageSupportPopupState);
+		if (!taskRows.isEmpty()) {
+			final JSeparator separator = new JPopupMenu.Separator();
+			separator.setAlignmentX(Component.LEFT_ALIGNMENT);
+			languageSupportPopup.add(separator);
+		}
+		for (final TaskRow row : taskRows.values()) {
+			row.setBorder(margin);
+			row.setAlignmentX(Component.LEFT_ALIGNMENT);
+			languageSupportPopup.add(row);
+		}
+		if (!languageSupportPopup.isVisible()) return; // show() sizes it
+		// Resize it, and keep it just above its button (it opens upwards: the bar is at the bottom).
+		languageSupportPopup.pack();
+		final Point origin = statusSupport.getLocationOnScreen();
+		languageSupportPopup.setLocation(origin.x, origin.y - languageSupportPopup.getPreferredSize().height);
+	}
+
+	/**
+	 * Hears a change of a tab's editor's code intelligence (how it is set up, or what its language
+	 * server is doing): shown if the tab is the active one, and announced if it just broke (e.g. its
+	 * language server failed).
+	 */
+	void languageSupportChanged(final TextEditorTab tab, final LanguageSupportStatus old, final LanguageSupportStatus now) {
+		if (tabbed.getSelectedComponent() != tab) return;
+		syncLanguageSupport(now);
+		final boolean broke = now != null && now.level() == LanguageSupportStatus.Level.ERROR
+				&& (old == null || old.level() != LanguageSupportStatus.Level.ERROR
+						|| !Objects.equals(old.languageName, now.languageName));
+		if (broke) announceBroken(now.summary());
+	}
+
+	private void announceBroken(final String summary) {
+		showTemporaryStatus(summary + " (click the red icon next to the language for details)", 8000,
+				Icons.error(statusText));
+	}
+
 
 	private static String escapeHtml(final String s) {
 		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
@@ -2449,7 +2605,7 @@ public class TextEditor extends JFrame implements ActionListener,
 			if (statusRepl != null) statusRepl.setSelected(getTab().isREPLEnabled());
 			syncVimControls(pane.isVimEnabled());
 			statusLang.setText(languageLabel(pane.getCurrentLanguage()));
-			syncCodeAssist(pane.getCodeAssistStatus());
+			syncLanguageSupport(pane.getLanguageSupportStatus());
 			updateCaretStatus();
 			setVimStatus(getTab(), pane.getVimHandler().getStatus());
 			statusTab.setText((pane.getTabsEmulated() ? "Spaces: " : "Tab: ") + pane.getTabSize());
@@ -3390,6 +3546,8 @@ public class TextEditor extends JFrame implements ActionListener,
 			layoutSaveTimer.stop();
 			titleTimer.stop();
 			runTimer.stop();
+			supportSpinTimer.stop();
+			languageSupportPopupTimer.stop();
 			UIManager.removePropertyChangeListener(lookAndFeelListener);
 			tree.destroy();
 			if (dragSource != null) { // necessary to prevent memory leaks
