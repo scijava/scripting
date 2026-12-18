@@ -52,6 +52,7 @@ import groovy.lang.MetaMethod;
 import groovyjarjarantlr4.v4.runtime.Vocabulary;
 
 import org.apache.groovy.parser.antlr4.GroovyLexer;
+import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
@@ -62,12 +63,15 @@ import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
+import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
+import org.eclipse.lsp4j.Hover;
+import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureInformation;
@@ -258,6 +262,31 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 				"groovy"));
 		}
 		return found;
+	}
+
+	/** Gets what is known about the code at an offset, or null. */
+	@Override
+	protected Hover hover(final Document doc, final int caret) {
+		final String text = doc.text();
+		final Position position = Positions.position(doc.text(), caret);
+		final TypedAST ast = TypedAST.of(text, loader());
+		final ASTNode node = ast.caretNode(position);
+
+		if (node instanceof VariableExpression) {
+			final VariableExpression v = (VariableExpression) node;
+			final ClassNode type = TypedAST.typeOf(v);
+			if (type == null) {
+				return null;
+			}
+            String s = type.toString(false) + " " + v.getName();
+			return new Hover(
+					new MarkupContent("markdown", s),
+					TypedAST.range(v)
+			);
+		}
+		else {
+			return null;
+		}
 	}
 
 	// -- Helper methods --

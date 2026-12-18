@@ -38,7 +38,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -47,20 +46,13 @@ import javax.script.ScriptContext;
 import javax.script.ScriptEngine;
 import javax.script.SimpleScriptContext;
 
-import org.eclipse.lsp4j.CompletionItem;
-import org.eclipse.lsp4j.Diagnostic;
-import org.eclipse.lsp4j.Position;
-import org.eclipse.lsp4j.SignatureHelp;
+import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.scijava.Context;
-import org.scijava.lsp.Environment;
-import org.scijava.lsp.LanguageServerPlugin;
-import org.scijava.lsp.LanguageServerService;
-import org.scijava.lsp.ScriptDialect;
-import org.scijava.lsp.ScriptSession;
+import org.scijava.lsp.*;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.plugin.Plugin;
 import org.scijava.script.AbstractScriptLanguage;
@@ -594,6 +586,14 @@ public class GroovyLanguageServerTest {
 		assertNull(help("def foo(int a) {}\nclass C {\n  def bar() {\n    foo("));
 	}
 
+	@Test
+	public void testHoverVariable() {
+		final String text = "a = \"abc\"";
+		Hover hover = hover(text, new Position(0, 0));
+		assertEquals(new Range(new Position(0, 0), new Position(0, 1)), hover.getRange());
+		assertEquals("java.lang.String a", hover.getContents().getRight().getValue());
+	}
+
 	// -- Helper methods --
 
 	/** A session about plain Groovy, with a server of its own. */
@@ -645,6 +645,16 @@ public class GroovyLanguageServerTest {
 		try (ScriptSession session = session(new Environment())) {
 			return session.signatureHelp(code, code.length()).get(30,
 				TimeUnit.SECONDS);
+		}
+		catch (final Exception exc) {
+			throw new RuntimeException(exc);
+		}
+	}
+
+	private static Hover hover(final String code, final Position caret) {
+		try (ScriptSession session = session(new Environment())) {
+			return session.hover(code, Positions.offset(code, caret)).get(30,
+					TimeUnit.SECONDS);
 		}
 		catch (final Exception exc) {
 			throw new RuntimeException(exc);

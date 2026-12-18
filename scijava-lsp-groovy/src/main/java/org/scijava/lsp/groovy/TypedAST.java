@@ -49,7 +49,6 @@ import java.util.regex.Pattern;
 
 import javax.script.ScriptContext;
 
-import groovy.lang.Script;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
@@ -85,6 +84,8 @@ import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor;
 import org.codehaus.groovy.transform.stc.StaticTypesMarker;
 import org.codehaus.groovy.transform.stc.TypeCheckingContext;
 import org.codehaus.groovy.transform.stc.TypeCheckingExtension;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.scijava.util.Types;
 
 /**
@@ -965,9 +966,23 @@ final class TypedAST {
 
 	// -- Helper methods --
 
+	/** Where a node is in the source, as an LSP range (0-based, end exclusive). */
+	static Range range(final ASTNode node) {
+		return new Range(new Position(node.getLineNumber() - 1, node
+			.getColumnNumber() - 1), new Position(node.getLastLineNumber() - 1, node
+				.getLastColumnNumber() - 1));
+	}
+
 	/** Gets the node of the caret marker. */
 	private ASTNode caretNode() {
 		final CaretFinder finder = new CaretFinder();
+		visit(finder);
+		return finder.found;
+	}
+
+	/** Gets the node of the caret marker. */
+	public ASTNode caretNode(final Position position) {
+		final NodeFinder finder = new NodeFinder(position);
 		visit(finder);
 		return finder.found;
 	}
@@ -1015,6 +1030,68 @@ final class TypedAST {
 		public void visitMethodCallExpression(final MethodCallExpression e) {
 			if (CARET.equals(e.getMethodAsString())) found = e.getMethod();
 			super.visitMethodCallExpression(e);
+		}
+	}
+
+	/** Finds the node of the caret marker. */
+	private class NodeFinder extends Visitor {
+
+		private ASTNode found;
+		private final Position pos;
+
+		public NodeFinder(Position pos) {
+			this.found = null;
+			this.pos = pos;
+		}
+
+		/** True iff the node is in the source and contains the position. */
+		private boolean contains(final ASTNode node) {
+			if (node.getLineNumber() < 0) return false; // NB: Synthetic.
+			final Range range = range(node);
+			final Position start = range.getStart(), end = range.getEnd();
+			final boolean afterStart = pos.getLine() > start.getLine() || pos
+				.getLine() == start.getLine() && pos.getCharacter() >= start
+					.getCharacter();
+			final boolean beforeEnd = pos.getLine() < end.getLine() || pos
+				.getLine() == end.getLine() && pos.getCharacter() < end.getCharacter();
+			return afterStart && beforeEnd;
+		}
+
+		@Override
+		public void visitVariableExpression(final VariableExpression e) {
+			if (contains(e)) found = e;
+			super.visitVariableExpression(e);
+		}
+
+
+		@Override
+		public void visitPropertyExpression(final PropertyExpression e) {
+			if (contains(e)) found = e;
+			super.visitPropertyExpression(e);
+		}
+
+		@Override
+		public void visitMethodCallExpression(final MethodCallExpression e) {
+			if (contains(e)) found = e;
+			super.visitMethodCallExpression(e);
+		}
+
+		@Override
+		public void visitClassExpression(final ClassExpression e) {
+			if (contains(e)) found = e;
+			super.visitClassExpression(e);
+		}
+
+		@Override
+		public void visitConstructorCallExpression(final ConstructorCallExpression e) {
+			if (contains(e)) found = e;
+			super.visitConstructorCallExpression(e);
+		}
+
+		@Override
+		public void visitStaticMethodCallExpression(final StaticMethodCallExpression e) {
+			if (contains(e)) found = e;
+			super.visitStaticMethodCallExpression(e);
 		}
 	}
 
