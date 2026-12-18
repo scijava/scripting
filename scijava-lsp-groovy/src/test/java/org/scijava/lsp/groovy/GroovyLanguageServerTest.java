@@ -190,6 +190,13 @@ public class GroovyLanguageServerTest {
 				"println b\nb = 1\n"));
 		assertEquals(Collections.singletonList(
 			"Error@0:4-5 The variable [b] is undeclared."), problems("b = b + 1\n"));
+
+		// Defined in a closure
+		assertEquals(Collections.singletonList(
+				"Error@1:8-9 The variable [b] is undeclared."), problems("def c = {b = 1}\nprintln b"));
+		// Defined in a method
+		assertEquals(Collections.singletonList(
+				"Error@1:8-9 The variable [b] is undeclared."), problems("def c() {b = 1}\nprintln b"));
 		// Given by then: nothing.
 		for (final String fine : new String[] { "b = 1\nprintln b\n",
 			"b = something()\nprintln b\n", "(a, b) = [1, 2]\nprintln a + b\n",
@@ -198,7 +205,8 @@ public class GroovyLanguageServerTest {
 			"b = 1\nb = 'x'\nprintln b.length()\n",
 			// Closures and methods may run once the script assigned it.
 			"def show() { println b }\nb = 1\nshow()\n",
-			"def c = { println b }\nb = 1\nc()\n" })
+			"def c = { println b }\nb = 1\nc()\n",
+			"def c = {b = 1\nprintln b}\n"})
 		{
 			assertEquals(Collections.emptyList(), problems(fine), fine);
 		}

@@ -333,6 +333,16 @@ final class TypedAST {
 				// so the "b" read in "b = b + 1" (not yet assigned) is still an error.
 				for (final VariableExpression v : to) assigned.put(v.getName(), type);
 			}
+
+			@Override
+			public void visitClosureExpression(final ClosureExpression c) {
+				// Copy assigned
+				final Map<String, Optional<ClassNode>> before = new HashMap<>(assigned);
+				super.visitClosureExpression(c);
+				// And restore its state after leaving the closure
+				assigned.clear();
+				assigned.putAll(before);
+			}
 		};
 		checker.addTypeCheckingExtension(new TypeCheckingExtension(checker) {
 
