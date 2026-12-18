@@ -42,7 +42,12 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.script.ScriptContext;
 
 import groovy.lang.Script;
 import org.codehaus.groovy.ast.ASTNode;
@@ -78,6 +83,7 @@ import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
 import org.codehaus.groovy.syntax.SyntaxException;
 import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor;
 import org.codehaus.groovy.transform.stc.StaticTypesMarker;
+import org.codehaus.groovy.transform.stc.TypeCheckingContext;
 import org.codehaus.groovy.transform.stc.TypeCheckingExtension;
 import org.scijava.util.Types;
 
@@ -246,11 +252,10 @@ final class TypedAST {
 			}
 			final ModuleNode module = source.getAST();
 			if (module != null) {
-				// NB: Unresolvable classes stop compilation before the type checker
-				// would run, and dynamic code fails it, so run it ourselves.
+				final Set<String> definedNames = definedNames(source, module);
 				for (final ClassNode c : module.getClasses()) {
 					try {
-						typeCheck(source, c);
+						typeCheck(source, c, definedNames);
 					}
 					catch (final RuntimeException | LinkageError | AssertionError exc) {
 						// NB: Keep whatever types were inferred before the failure.
@@ -270,43 +275,187 @@ final class TypedAST {
 	}
 
 	/**
-	 * Runs the static type checker over a class of the script, typing the
-	 * script's bindings (variables assigned without a declaration, e.g.
-	 * {@code z = "abc"}), which it would leave untyped: each use of one has the
-	 * type last assigned to it, in source order (the source ends at the caret).
+	 * Runs the static type checker over a class of the script.
+	 * <p>
+	 * A variable used without a declaration is fine if it will exist when that
+	 * code runs:
+	 * </p>
+	 * <ul>
+	 * <li>a binding (a variable assigned without a declaration, e.g.
+	 * {@code z = "abc"}) that the script assigned earlier. Each use of one takes
+	 * the type last assigned to it, if known (the source ends at the caret).</li>
+	 * <li>in closures and methods, which may run later, a variable the script
+	 * defines anywhere.</li>
+	 * </ul>
+	 * <p>
+	 * Any other is complained of as undeclared, which {@link #problems} reports
+	 * unless the live interpreter has the variable.
+	 * </p>
+	 *
+	 * @param source The script being compiled, where the type checker records
+	 *          its complaints (see {@link #problems}).
+	 * @param c The class to check: the class Groovy generates for the script
+	 *          (its statements and functions), or one the script declares.
+	 * @param definedNames The names the script declares or assigns as bindings,
+	 *          anywhere (see {@link #definedNames}): variables which closures and
+	 *          methods may use undeclared.
 	 */
-	private static void typeCheck(final SourceUnit source, final ClassNode c) {
-		final Map<String, ClassNode> bindings = new HashMap<>();
+	private static void typeCheck(final SourceUnit source, final ClassNode c,
+		final Set<String> definedNames)
+	{
+		// All bindings assigned so far, mapped to the type last assigned to it,
+		// if known.
+		final Map<String, Optional<ClassNode>> assigned = new HashMap<>();
+		// The bindings being assigned within the current BinaryExpression.
+		final Set<VariableExpression> assigning = Collections.newSetFromMap(
+			new IdentityHashMap<>());
 		final StaticTypeCheckingVisitor checker = new StaticTypeCheckingVisitor(
 			source, c)
 		{
 
 			@Override
 			public void visitBinaryExpression(final BinaryExpression e) {
+				// Add all bindings in this expression
+				final List<VariableExpression> to = bindingsAssigned(e);
+				assigning.addAll(to);
+				// Do type checking
 				super.visitBinaryExpression(e);
-				if (!isBindingAssignment(e)) return;
-				final String name = ((VariableExpression) e.getLeftExpression())
-					.getName();
-				final ClassNode type = getType(e.getRightExpression());
-				if (type == null || "java.lang.Object".equals(type.getName())) {
-					bindings.remove(name);
-				}
-				else bindings.put(name, type);
+				assigning.removeAll(to);
+
+				// When one binding is assigned, remember the value's type as its type
+				// (unless just Object, which says nothing). In "(a, b) = [1, 2]", the
+				// type is unknown: the value is a List, but neither a nor b is.
+				final Optional<ClassNode> type = isBindingAssignment(e) ? Optional
+					.ofNullable(getType(e.getRightExpression())).filter(
+						t -> !"java.lang.Object".equals(t.getName()))
+					: Optional.empty();
+				// Record the bindings as assigned only after checking the assignment,
+				// so the "b" read in "b = b + 1" (not yet assigned) is still an error.
+				for (final VariableExpression v : to) assigned.put(v.getName(), type);
+			}
+
+			@Override
+			public void visitClosureExpression(final ClosureExpression c) {
+				// Copy assigned
+				final Map<String, Optional<ClassNode>> before = new HashMap<>(assigned);
+				super.visitClosureExpression(c);
+				// And restore its state after leaving the closure
+				assigned.clear();
+				assigned.putAll(before);
 			}
 		};
 		checker.addTypeCheckingExtension(new TypeCheckingExtension(checker) {
 
+			/**
+			 * Called by {@link StaticTypeCheckingVisitor#visitVariableExpression}
+			 * when the script uses a variable without declaring it (e.g. {@code b}
+			 * in {@code b = 1}, or a typo).
+			 *
+			 * @param v The use of the variable, e.g. {@code b} of
+			 *          {@code println b}.
+			 * @return True iff the use of the variable is fine. Returning
+			 *         {@code false} makes the type checker complain that it is
+			 *         undeclared, which {@link TypedAST#problems} then reports
+			 *         (unless the live interpreter has the variable).
+			 */
 			@Override
 			public boolean handleUnresolvedVariableExpression(
 				final VariableExpression v)
 			{
-				final ClassNode type = bindings.get(v.getName());
-				if (type == null) return false;
-				storeType(v, type);
-				return true;
+				// 1. Assigned already: fine.
+				if (assigned.containsKey(v.getName())) {
+					// Give this use the type last assigned to it, if known, - the type
+					// checker can use this information for further validation
+					// (e.g. knowing "b" is a String can help validating a call to
+					// "b.length()")
+					assigned.get(v.getName()).ifPresent(type -> storeType(v, type));
+					return true;
+				}
+				// 2. Being assigned here for the first time: fine. It needs no type,
+				// as nothing reads it here; visitBinaryExpression records the value's
+				// type once the assignment is checked, for the uses that follow.
+				if (assigning.contains(v)) return true;
+				// 3. Not assigned so far: fine only in closures and methods, which
+				// may run later, given that the variable is defined somewhere in the
+				// file.
+				// NB: Loosely: the variable must be defined before the closure or
+				// method is called, and as a binding (a "def" at the top level does
+				// not reach a method), but both are harder to check.
+				final TypeCheckingContext context = typeCheckingVisitor
+					.getTypeCheckingContext();
+				final MethodNode method = context.getEnclosingMethod();
+				final boolean later = context.getEnclosingClosure() != null ||
+					method != null && !method.isScriptBody();
+				return later && definedNames.contains(v.getName());
 			}
 		});
 		checker.visitClass(c);
+	}
+
+	/** The names a script declares or assigns as bindings, anywhere. */
+	private static Set<String> definedNames(final SourceUnit source,
+		final ModuleNode module)
+	{
+		final Set<String> names = new HashSet<>();
+		final ClassCodeVisitorSupport finder = new ClassCodeVisitorSupport() {
+
+			@Override
+			protected SourceUnit getSourceUnit() {
+				return source;
+			}
+
+			@Override
+			public void visitDeclarationExpression(final DeclarationExpression e) {
+				if (!e.isMultipleAssignmentDeclaration()) names.add(e
+					.getVariableExpression().getName());
+				else for (final Expression v : e.getTupleExpression()
+					.getExpressions())
+				{
+					if (v instanceof VariableExpression) names.add(
+						((VariableExpression) v).getName());
+				}
+				super.visitDeclarationExpression(e);
+			}
+
+			@Override
+			public void visitBinaryExpression(final BinaryExpression e) {
+				for (final VariableExpression v : bindingsAssigned(e)) names.add(v
+					.getName());
+				super.visitBinaryExpression(e);
+			}
+		};
+		for (final ClassNode c : module.getClasses()) {
+			try {
+				finder.visitClass(c);
+			}
+			catch (final RuntimeException exc) {
+				// NB: Malformed tree; skip this class.
+			}
+		}
+		return names;
+	}
+
+	/**
+	 * The bindings an expression assigns: e.g. {@code z} of {@code z = 1}, or
+	 * {@code a} and {@code b} of {@code (a, b) = [1, 2]}.
+	 */
+	private static List<VariableExpression> bindingsAssigned(
+		final BinaryExpression e)
+	{
+		if (e instanceof DeclarationExpression || e.getOperation()
+			.getType() != org.codehaus.groovy.syntax.Types.ASSIGN) return Collections
+				.emptyList();
+		final Expression left = e.getLeftExpression();
+		final List<Expression> targets = left instanceof TupleExpression
+			? ((TupleExpression) left).getExpressions() : Collections.singletonList(
+				left);
+		final List<VariableExpression> out = new ArrayList<>();
+		for (final Expression t : targets) {
+			if (t instanceof VariableExpression && ((VariableExpression) t)
+				.getAccessedVariable() instanceof DynamicVariable) out.add(
+					(VariableExpression) t);
+		}
+		return out;
 	}
 
 	/** True iff the expression assigns a script binding, e.g. {@code z = 1}. */
@@ -345,13 +494,17 @@ final class TypedAST {
 
 	/**
 	 * Gets the problems the compiler found that would also trouble the script
-	 * when it runs: syntax errors and unresolvable classes; and, as warnings,
-	 * methods and properties the type checker cannot find on a known type
-	 * (e.g. {@code "abc".fooBar()}). The type checker's other complaints, e.g.
-	 * about dynamically typed code, are left out: Groovy resolves those when
-	 * the script runs.
+	 * when it runs: syntax errors, unresolvable classes and variables used but
+	 * not defined (see {@link #typeCheck}); and, as warnings, methods
+	 * and properties the type checker cannot find on a known type (e.g.
+	 * {@code "abc".fooBar()}). The type checker's other complaints, e.g. about
+	 * dynamically typed code, are left out: Groovy resolves those when the
+	 * script runs.
+	 *
+	 * @param live The interpreter where the script runs, containing bindings
+	 *          that may be used by the script.
 	 */
-	List<Problem> problems() {
+	List<Problem> problems(final Optional<ScriptContext> live) {
 		final List<Problem> problems = new ArrayList<>();
 		final List<? extends Message> errors = source.getErrorCollector()
 			.getErrors();
@@ -369,11 +522,34 @@ final class TypedAST {
 			final String complaint = message.substring(TYPE_CHECKING.length())
 				.replace(" Please check if the declared type is correct and if the " +
 					"method exists.", "");
+			final String undeclared = undeclaredVariable(complaint);
+			if (undeclared != null) {
+				if (live.isEmpty() || live.get().getAttributesScope(
+					undeclared) == -1)
+				{
+					problems.add(new Problem(e, complaint, false));
+				}
+				continue;
+			}
 			if (isKnownTypeMissing(complaint)) {
 				problems.add(new Problem(e, complaint, true));
 			}
 		}
 		return problems;
+	}
+
+	/** The type checker's complaint about a variable used undeclared. */
+	private static final Pattern UNDECLARED = Pattern.compile(
+            "The variable \\[([^]]+)] is undeclared\\.");
+
+	/**
+	 * The variable the type checker's complaint says is used undeclared, e.g.
+	 * {@code b} of "The variable [b] is undeclared."; or null if it says
+	 * something else.
+	 */
+	private static String undeclaredVariable(final String complaint) {
+		final Matcher m = UNDECLARED.matcher(complaint);
+		return m.matches() ? m.group(1) : null;
 	}
 
 	/**

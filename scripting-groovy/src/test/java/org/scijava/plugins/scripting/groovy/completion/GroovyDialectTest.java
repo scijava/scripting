@@ -110,15 +110,35 @@ public class GroovyDialectTest {
 	public void testGroovyServerIntegration() throws Exception {
 		// With scijava-lsp-groovy's server: the parameters' declarations,
 		// and the blanked parameter lines, parse.
+		final List<Diagnostic> problems = problems(
+			"#@ String name\n#@ int count\nprintln name * count\n");
+		assertTrue(problems.toString(), problems.isEmpty());
+	}
+
+	@Test
+	public void testUndeclaredVariables() throws Exception {
+		// Parameters are bindings when the script runs: methods see them too.
+		final List<Diagnostic> fine = problems(
+			"#@ String name\ndef greet() { println name }\ngreet()\n");
+		assertTrue(fine.toString(), fine.isEmpty());
+		// Variables neither declared nor assigned: an error, where used.
+		final List<Diagnostic> found = problems("#@ String name\nprintln nme\n");
+		assertEquals(found.toString(), 1, found.size());
+		assertEquals(1, found.get(0).getRange().getStart().getLine());
+		assertEquals("The variable [nme] is undeclared.", found.get(0)
+			.getMessage().getLeft());
+	}
+
+	/** The problems the Groovy server finds in a script, once sent. */
+	private List<Diagnostic> problems(final String script) throws Exception {
 		final CompletableFuture<List<Diagnostic>> heard =
 			new CompletableFuture<>();
 		try (ScriptSession session = new ScriptSession(context.service(
 			LanguageServerService.class), groovy))
 		{
 			session.setDiagnosticsListener(heard::complete);
-			session.update("#@ String name\n#@ int count\nprintln name * count\n");
-			final List<Diagnostic> problems = heard.get(20, TimeUnit.SECONDS);
-			assertTrue(problems.toString(), problems.isEmpty());
+			session.update(script);
+			return heard.get(20, TimeUnit.SECONDS);
 		}
 	}
 }

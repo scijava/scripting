@@ -170,10 +170,62 @@ public class GroovyLanguageServerTest {
 			"def m = [:]\nm.foo = 1\nprintln m.foo\n",
 			"def o = something()\no.foo()\n", "def c = { it * 2 }\nc(3)\n",
 			"def x\nx = 'a'\nx.size()\n", "[1, 2].collect { it }.sum()\n",
-			"println undefinedThing\n", "class A { def go() { bar() } }\n" })
+			"class A { def go() { bar() } }\n" })
 		{
 			assertEquals(Collections.emptyList(), problems(fine), fine);
 		}
+	}
+
+	@Test
+	public void testDiagnoseUndeclaredVariables() throws Exception {
+		// Never given: an error, where it is used.
+		assertEquals(Collections.singletonList(
+			"Error@0:0-1 The variable [b] is undeclared."), problems("b\n"));
+		assertEquals(Collections.singletonList(
+			"Error@0:8-22 The variable [undefinedThing] is undeclared."), problems(
+				"println undefinedThing\n"));
+		// Used before it is assigned, by code that runs as it is written.
+		assertEquals(Collections.singletonList(
+			"Error@0:8-9 The variable [b] is undeclared."), problems(
+				"println b\nb = 1\n"));
+		assertEquals(Collections.singletonList(
+			"Error@0:4-5 The variable [b] is undeclared."), problems("b = b + 1\n"));
+
+		// Defined in a closure
+		assertEquals(Collections.singletonList(
+				"Error@1:8-9 The variable [b] is undeclared."), problems("def c = {b = 1}\nprintln b"));
+		// Defined in a method
+		assertEquals(Collections.singletonList(
+				"Error@1:8-9 The variable [b] is undeclared."), problems("def c() {b = 1}\nprintln b"));
+		// Given by then: nothing.
+		for (final String fine : new String[] { "b = 1\nprintln b\n",
+			"b = something()\nprintln b\n", "(a, b) = [1, 2]\nprintln a + b\n",
+			// Assignments within assignments.
+			"a = b = 1\nprintln a + b\n", "c = { b = 1 }\nc()\n",
+			"b = 1\nb = 'x'\nprintln b.length()\n",
+			// Closures and methods may run once the script assigned it.
+			"def show() { println b }\nb = 1\nshow()\n",
+			"def c = { println b }\nb = 1\nc()\n",
+			"def c = {b = 1\nprintln b}\n"})
+		{
+			assertEquals(Collections.emptyList(), problems(fine), fine);
+		}
+	}
+
+	@Test
+	public void testDiagnoseUndeclaredVariablesOfLiveInterpreter()
+		throws Exception
+	{
+		final ScriptContext live = new SimpleScriptContext();
+		live.setAttribute("injected", 1, ScriptContext.ENGINE_SCOPE);
+		// NB: Not declared for the server, but where the script runs has it.
+		live.setAttribute("__hidden", 1, ScriptContext.ENGINE_SCOPE);
+		final Environment env = new Environment().withLive(live);
+		assertEquals(Collections.emptyList(), problems(env,
+			"println injected\nprintln __hidden\n"));
+		assertEquals(Collections.singletonList(
+			"Error@0:8-15 The variable [missing] is undeclared."), problems(env,
+				"println missing\n"));
 	}
 
 	/**
@@ -554,10 +606,17 @@ public class GroovyLanguageServerTest {
 
 	/** The problems found in a script, e.g. {@code Error@0:4-6 message}. */
 	private static List<String> problems(final String code) throws Exception {
+		return problems(new Environment(), code);
+	}
+
+	/** As {@link #problems(String)}, of a script run where given. */
+	private static List<String> problems(final Environment env,
+		final String code) throws Exception
+	{
 		final CompletableFuture<List<Diagnostic>> heard =
 			new CompletableFuture<>();
 		final List<Diagnostic> found;
-		try (ScriptSession session = session(new Environment())) {
+		try (ScriptSession session = session(env)) {
 			session.setDiagnosticsListener(heard::complete);
 			session.update(code);
 			found = heard.get(20, TimeUnit.SECONDS);
