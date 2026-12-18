@@ -238,14 +238,15 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 	/**
 	 * Finds the problems Groovy's compiler and type checker would report
 	 * that also trouble the script when it runs (see
-	 * {@link TypedAST#problems()}).
+	 * {@link TypedAST#problems}).
 	 */
 	@Override
 	protected List<Diagnostic> diagnose(final Document doc) {
 		final String text = doc.text();
 		final TypedAST ast = TypedAST.of(text, loader());
 		final List<Diagnostic> found = new ArrayList<>();
-		for (final TypedAST.Problem p : ast.problems()) {
+		// NB: Asked anew each time, as the interpreter's variables change.
+		for (final TypedAST.Problem p : ast.problems(environment().live())) {
 			final int start = offset(text, p.line, p.column);
 			int end = offset(text, p.endLine, p.endColumn);
 			// NB: At least one character, on the line where it starts.
