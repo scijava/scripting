@@ -308,7 +308,11 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		final StringBuilder s = new StringBuilder();
 		if (cls != null) {
 			String declaration = cls.toGenericString();
-			s.append(declaration.replaceAll("abstract ", ""));
+			// NB: Interfaces are all abstract; Java does not say so, nor do we.
+			if (cls.isInterface()) {
+				declaration = declaration.replaceFirst("abstract ", "");
+			}
+			s.append(declaration);
 			final Type superClass = cls.getGenericSuperclass();
 			if (superClass != null && superClass != Object.class) {
 				s.append("\nextends ").append(superClass.getTypeName());
@@ -316,7 +320,7 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			final Type[] superIfaces = cls.getGenericInterfaces();
 			if (superIfaces.length > 0) {
 				s.append("\n")
-						.append(cls.isInterface() ? "extends " : "implements")
+						.append(cls.isInterface() ? "extends " : "implements ")
 						.append(
 								Arrays.stream(superIfaces)
 										.map(Type::getTypeName)
@@ -328,8 +332,9 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			// Declared within the script
 			final String kind = type.isAnnotationDefinition() ? "@interface" : type
 					.isInterface() ? "interface" : type.isEnum() ? "enum" : "class";
-			final String modifiers = Modifier.toString(type.getModifiers() & Modifier
-					.classModifiers());
+			int flags = type.getModifiers() & Modifier.classModifiers();
+			if (type.isInterface()) flags &= ~Modifier.ABSTRACT;
+			final String modifiers = Modifier.toString(flags);
 			s.append(modifiers.isEmpty() ? "" : modifiers + " ").append(kind).append(" ").append(type.getName());
 		}
 		return new MarkupContent("markdown", s.toString());

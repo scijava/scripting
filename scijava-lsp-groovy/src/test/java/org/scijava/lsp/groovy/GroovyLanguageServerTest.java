@@ -610,6 +610,24 @@ public class GroovyLanguageServerTest {
 		assertEquals("public class C", hover.getContents().getRight().getValue());
 	}
 
+	@Test
+	public void testHoverAbstractClass() {
+		final String text = "x = AbstractList";
+		final Hover hover = hover(text, new Position(0, 4));
+		assertEquals("public abstract class java.util.AbstractList<E>\n" +
+			"extends java.util.AbstractCollection<E>\n" +
+			"implements java.util.List<E>", hover.getContents().getRight()
+				.getValue());
+	}
+
+	@Test
+	public void testHoverInterfaceDefinedInScript() {
+		final String text = "interface Shape {}\nShape s = null";
+		final Hover hover = hover(text, new Position(1, 0));
+		assertEquals("public interface Shape", hover.getContents().getRight()
+			.getValue());
+	}
+
 	// -- Helper methods --
 
 	/** A session about plain Groovy, with a server of its own. */
