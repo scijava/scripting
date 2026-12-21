@@ -322,6 +322,11 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 				.getStart(), TypedAST.range(call.getType()).getEnd()));
 		}
 		if (node instanceof Parameter) return parameterHover((Parameter) node);
+		if (node instanceof MethodNode) {
+			// NB: A declaration's name, e.g. "area" of "def area(int w, h) {".
+			final MethodNode m = (MethodNode) node;
+			return new Hover(markup(signature(ast, m)), ast.nameRange(m));
+		}
 		return null;
 	}
 

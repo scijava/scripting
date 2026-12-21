@@ -725,6 +725,27 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverFunctionDeclaration() {
+		final String text = "def area(int w, h) {\n  w * h\n}\n";
+		final Hover hover = hover(text, new Position(0, 5));
+		assertEquals(new Range(new Position(0, 4), new Position(0, 8)), hover
+			.getRange());
+		assertEquals("def area(int w, h)", declaration(hover));
+		// NB: Not anywhere in the method, e.g. its body's blanks.
+		assertNull(hover(text, new Position(1, 0)));
+	}
+
+	@Test
+	public void testHoverMethodDeclaration() {
+		final String text = "class Square {\n  String describe(int n) { 'x' }\n" +
+			"  Square(int n) {}\n}\n";
+		assertEquals("public java.lang.String Square.describe(int n)",
+			declaration(hover(text, new Position(1, 12))));
+		assertEquals("public Square(int n)", declaration(hover(text,
+			new Position(2, 3))));
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();

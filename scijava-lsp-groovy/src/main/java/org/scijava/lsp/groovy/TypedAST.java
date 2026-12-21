@@ -52,6 +52,7 @@ import javax.script.ScriptContext;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
@@ -974,6 +975,33 @@ final class TypedAST {
 	}
 
 	/**
+	 * Where a method's name is in its declaration, e.g. {@code area} of
+	 * {@code def area(int w, h) { ... }} (a constructor's: its class's), or
+	 * null if it is not in the source. NB: Groovy keeps no position of its
+	 * own for it, so it is looked for: as the first word of the method's text
+	 * that is its name, followed by {@code (}.
+	 */
+	Range nameRange(final MethodNode m) {
+		if (m.getLineNumber() < 1 || m.isScriptBody()) return null;
+		String name = m instanceof ConstructorNode ? m.getDeclaringClass()
+			.getNameWithoutPackage() : m.getName();
+		name = name.substring(name.lastIndexOf('$') + 1); // NB: Nested class.
+		final Pattern declared = Pattern.compile("(?<![\\w$])" + Pattern.quote(
+			name) + "\\s*\\(");
+		for (int line = m.getLineNumber(); line <= m.getLastLineNumber(); line++) {
+			final String text = source.getSource().getLine(line, null);
+			if (text == null) return null;
+			final int from = line == m.getLineNumber() ? m.getColumnNumber() - 1 : 0;
+			final Matcher match = declared.matcher(text);
+			if (match.find(Math.min(Math.max(from, 0), text.length()))) {
+				return new Range(new Position(line - 1, match.start()), new Position(
+					line - 1, match.start() + name.length()));
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Where a constructor call's {@code new} is: from the call's start to its
 	 * class's name, e.g. {@code new } of {@code new Square(4)}.
 	 */
@@ -1092,6 +1120,9 @@ final class TypedAST {
 		protected void visitConstructorOrMethod(final MethodNode node,
 			final boolean isConstructor)
 		{
+			// NB: Only its name, not the whole method (e.g. its body's blanks).
+			final Range name = nameRange(node);
+			if (name != null && contains(name)) found = node;
 			consider(node.getParameters());
 			super.visitConstructorOrMethod(node, isConstructor);
 		}
