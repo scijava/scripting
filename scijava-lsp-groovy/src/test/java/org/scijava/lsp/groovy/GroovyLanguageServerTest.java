@@ -591,7 +591,7 @@ public class GroovyLanguageServerTest {
 		final String text = "a = \"abc\"";
 		Hover hover = hover(text, new Position(0, 0));
 		assertEquals(new Range(new Position(0, 0), new Position(0, 1)), hover.getRange());
-		assertEquals("java.lang.String a", hover.getContents().getRight().getValue());
+		assertEquals("java.lang.String a", declaration(hover));
 	}
 
 	@Test
@@ -599,7 +599,7 @@ public class GroovyLanguageServerTest {
 		final String text = "import java.util.List\na=List.of(1, 2)";
 		final Hover hover = hover(text, new Position(1, 3)); // On top of "List"
 		assertEquals(new Range(new Position(1, 2), new Position(1, 6)), hover.getRange());
-		assertEquals("public interface java.util.List<E>\nextends java.util.SequencedCollection<E>", hover.getContents().getRight().getValue());
+		assertEquals("public interface java.util.List<E>\nextends java.util.SequencedCollection<E>", declaration(hover));
 	}
 
 	@Test
@@ -607,7 +607,7 @@ public class GroovyLanguageServerTest {
 		final String text = "class C {}\nC c = new C()";
 		Hover hover = hover(text, new Position(1, 0)); // On top of "C" declaration
 		assertEquals(new Range(new Position(1, 0), new Position(1, 1)), hover.getRange());
-		assertEquals("public class C", hover.getContents().getRight().getValue());
+		assertEquals("public class C", declaration(hover));
 	}
 
 	@Test
@@ -617,7 +617,7 @@ public class GroovyLanguageServerTest {
 		assertEquals(new Range(new Position(0, 6), new Position(0, 17)), hover
 			.getRange());
 		assertEquals("public java.lang.String java.lang.String.toUpperCase()",
-			hover.getContents().getRight().getValue());
+			declaration(hover));
 	}
 
 	@Test
@@ -625,7 +625,7 @@ public class GroovyLanguageServerTest {
 		// NB: A GDK method, on the type it extends.
 		final Hover hover = hover("[1, 2].each { }", new Position(0, 8));
 		assertEquals("public java.util.List<T> java.util.List.each(" +
-			"groovy.lang.Closure)", hover.getContents().getRight().getValue());
+			"groovy.lang.Closure)", declaration(hover));
 	}
 
 	@Test
@@ -634,8 +634,7 @@ public class GroovyLanguageServerTest {
 		final Hover hover = hover(text, new Position(1, 1));
 		assertEquals(new Range(new Position(1, 0), new Position(1, 4)), hover
 			.getRange());
-		assertEquals("def area(int w, h)", hover.getContents().getRight()
-			.getValue());
+		assertEquals("def area(int w, h)", declaration(hover));
 	}
 
 	@Test
@@ -644,8 +643,7 @@ public class GroovyLanguageServerTest {
 		final Hover hover = hover(text, new Position(1, 1));
 		assertEquals(new Range(new Position(1, 0), new Position(1, 3)), hover
 			.getRange());
-		assertEquals("public static int java.lang.Math.max(int, int)", hover
-			.getContents().getRight().getValue());
+		assertEquals("public static int java.lang.Math.max(int, int)", declaration(hover));
 	}
 
 	@Test
@@ -662,22 +660,19 @@ public class GroovyLanguageServerTest {
 		final Hover hover = hover(text, new Position(2, 11));
 		assertEquals(new Range(new Position(2, 10), new Position(2, 14)), hover
 			.getRange());
-		assertEquals("java.lang.String Shape.name", hover.getContents().getRight()
-			.getValue());
+		assertEquals("java.lang.String Shape.name", declaration(hover));
 	}
 
 	@Test
 	public void testHoverPropertyOfGetter() {
 		final Hover hover = hover("'abc'.bytes", new Position(0, 7));
-		assertEquals("byte[] java.lang.String.bytes", hover.getContents()
-			.getRight().getValue());
+		assertEquals("byte[] java.lang.String.bytes", declaration(hover));
 	}
 
 	@Test
 	public void testHoverStaticField() {
 		final Hover hover = hover("x = Math.PI", new Position(0, 9));
-		assertEquals("double java.lang.Math.PI", hover.getContents().getRight()
-			.getValue());
+		assertEquals("double java.lang.Math.PI", declaration(hover));
 	}
 
 	@Test
@@ -692,18 +687,28 @@ public class GroovyLanguageServerTest {
 		final Hover hover = hover(text, new Position(1, 5)); // On "new"
 		assertEquals(new Range(new Position(1, 4), new Position(1, 14)), hover
 			.getRange());
-		assertEquals("public Square(int n)", hover.getContents().getRight()
-			.getValue());
+		assertEquals("public Square(int n)", declaration(hover));
 		// NB: On the class's name, the class.
-		assertEquals("public class Square", hover(text, new Position(1, 10))
-			.getContents().getRight().getValue());
+		assertEquals("public class Square", declaration(hover(text, new Position(1, 10))));
 	}
 
 	@Test
 	public void testHoverConstructorOfJava() {
 		final Hover hover = hover("x = new ArrayList(3)", new Position(0, 4));
-		assertEquals("public java.util.ArrayList(int)", hover.getContents()
-			.getRight().getValue());
+		assertEquals("public java.util.ArrayList(int)", declaration(hover));
+	}
+
+	@Test
+	public void testHoverJavadocLink() {
+		final String value = hover("x = ArrayList", new Position(0, 4))
+			.getContents().getRight().getValue();
+		assertTrue(value.endsWith("\n\n[Javadoc](" + ClassIndex.javadocURL(
+			java.util.ArrayList.class) + ")"), value);
+		// NB: Nor for a GDK method, nor a class the script declares.
+		assertFalse(hover("[1, 2].each { }", new Position(0, 8)).getContents()
+			.getRight().getValue().contains("Javadoc"));
+		assertFalse(hover("class C {}\nC c = null", new Position(1, 0))
+			.getContents().getRight().getValue().contains("Javadoc"));
 	}
 
 	@Test
@@ -712,19 +717,24 @@ public class GroovyLanguageServerTest {
 		final Hover hover = hover(text, new Position(0, 4));
 		assertEquals("public abstract class java.util.AbstractList<E>\n" +
 			"extends java.util.AbstractCollection<E>\n" +
-			"implements java.util.List<E>", hover.getContents().getRight()
-				.getValue());
+			"implements java.util.List<E>", declaration(hover));
 	}
 
 	@Test
 	public void testHoverInterfaceDefinedInScript() {
 		final String text = "interface Shape {}\nShape s = null";
 		final Hover hover = hover(text, new Position(1, 0));
-		assertEquals("public interface Shape", hover.getContents().getRight()
-			.getValue());
+		assertEquals("public interface Shape", declaration(hover));
 	}
 
 	// -- Helper methods --
+
+	/** A hover's text before any javadoc link that follows it. */
+	private static String declaration(final Hover hover) {
+		final String value = hover.getContents().getRight().getValue();
+		final int link = value.indexOf("\n\n[Javadoc](");
+		return link < 0 ? value : value.substring(0, link);
+	}
 
 	/** A session about plain Groovy, with a server of its own. */
 	private static ScriptSession session(final Environment env) {

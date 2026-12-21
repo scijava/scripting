@@ -350,7 +350,20 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		final Object target = call.getNodeMetaData(
 			StaticTypesMarker.DIRECT_METHOD_CALL_TARGET);
 		if (!(target instanceof MethodNode)) return null;
-		return new Hover(markup(signature(ast, (MethodNode) target)), range);
+		final MethodNode m = (MethodNode) target;
+		// NB: Not a GDK method's: the page of the type it extends lacks it.
+		final Class<?> owner = m instanceof ExtensionMethodNode ||
+			m.getDeclaringClass() == null ? null : ast.toClass(m.getDeclaringClass());
+		return new Hover(markup(signature(ast, m) + javadocLink(owner)), range);
+	}
+
+	/**
+	 * A link to a class's javadoc, to follow a hover's text; or nothing if it
+	 * has none known (e.g. a class the script declares).
+	 */
+	private static String javadocLink(final Class<?> c) {
+		final String url = c == null ? null : ClassIndex.javadocURL(c);
+		return url == null ? "" : "\n\n[Javadoc](" + url + ")";
 	}
 
 	/**
@@ -434,6 +447,7 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			final String modifiers = Modifier.toString(flags);
 			s.append(modifiers.isEmpty() ? "" : modifiers + " ").append(kind).append(" ").append(type.getName());
 		}
+		s.append(javadocLink(cls));
 		return new MarkupContent("markdown", s.toString());
 	}
 
