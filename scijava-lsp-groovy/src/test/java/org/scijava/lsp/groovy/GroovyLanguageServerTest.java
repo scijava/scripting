@@ -746,6 +746,30 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverTypes() {
+		final String string = "public final class java.lang.String";
+		// NB: A generic argument, within the type it is of.
+		assertStarts(string, "List<String> xs = []", 0, 6);
+		assertStarts("public interface java.util.List<E>", "List<String> xs = []",
+			0, 1);
+		assertStarts(string, "x = new ArrayList<String>()", 0, 19);
+		assertStarts(string, "def greet(String name) {}", 0, 11);
+		assertStarts(string, "String greet() { 'hi' }", 0, 2);
+		assertStarts(string, "for (String y in ['a']) {}", 0, 6);
+		assertStarts(string, "class Shape { String name }", 0, 15);
+		assertStarts(string, "String[] xs = []", 0, 2);
+		assertStarts("public abstract class java.lang.Number", "x = (Number) 1", 0,
+			6);
+		assertStarts("public final class java.lang.Long", "x = 2 as Long", 0, 10);
+		assertStarts("public class java.io.IOException",
+			"try {} catch (IOException e) {}", 0, 16);
+		final String supers = "class Shape {}\ninterface Named {}\n" +
+			"class Square extends Shape implements Named {}\n";
+		assertStarts("public class Shape", supers, 2, 22);
+		assertStarts("public interface Named", supers, 2, 40);
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();
@@ -775,6 +799,16 @@ public class GroovyLanguageServerTest {
 	}
 
 	// -- Helper methods --
+
+	/** Asserts the hover at a position of the code starts as expected. */
+	private static void assertStarts(final String expected, final String code,
+		final int line, final int character)
+	{
+		final Hover hover = hover(code, new Position(line, character));
+		assertTrue(hover != null && declaration(hover).startsWith(expected), () ->
+			code + " @" + line + ":" + character + ": " + (hover == null ? null
+				: declaration(hover)));
+	}
 
 	/** A hover's text before any javadoc link that follows it. */
 	private static String declaration(final Hover hover) {

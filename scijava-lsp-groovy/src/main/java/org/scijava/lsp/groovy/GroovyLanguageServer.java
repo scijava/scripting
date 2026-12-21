@@ -298,8 +298,12 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			);
 		}
 		if (node instanceof ClassNode) {
+			// NB: A type as written refers to the class (e.g. its modifiers).
+			ClassNode type = ((ClassNode) node).redirect();
+			// NB: An array, by the class of its elements.
+			while (type.isArray()) type = type.getComponentType().redirect();
 			return new Hover(
-					classMarkup(ast, (ClassNode) node),
+					classMarkup(ast, type),
 					TypedAST.range(node)
 			);
 		}

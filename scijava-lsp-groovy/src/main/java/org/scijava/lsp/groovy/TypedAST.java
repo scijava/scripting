@@ -54,11 +54,14 @@ import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
+import org.codehaus.groovy.ast.FieldNode;
+import org.codehaus.groovy.ast.GenericsType;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
+import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ClosureExpression;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
@@ -1123,6 +1126,7 @@ final class TypedAST {
 			// NB: Only its name, not the whole method (e.g. its body's blanks).
 			final Range name = nameRange(node);
 			if (name != null && contains(name)) found = node;
+			consider(node.getReturnType());
 			consider(node.getParameters());
 			super.visitConstructorOrMethod(node, isConstructor);
 		}
@@ -1137,8 +1141,9 @@ final class TypedAST {
 		@Override
 		public void visitForLoop(final ForStatement loop) {
 			final Parameter v = loop.getVariable();
-			if (v != null && v != ForStatement.FOR_LOOP_DUMMY && contains(v)) {
-				found = v;
+			if (v != null && v != ForStatement.FOR_LOOP_DUMMY) {
+				if (contains(v)) found = v;
+				consider(v.getOriginType());
 			}
 			super.visitForLoop(loop);
 		}
@@ -1146,7 +1151,58 @@ final class TypedAST {
 		private void consider(final Parameter[] parameters) {
 			for (final Parameter p : parameters) {
 				if (contains(p)) found = p;
+				// NB: Its type, as written, is within it, e.g. "int" of "int w".
+				consider(p.getOriginType());
 			}
+		}
+
+		/**
+		 * Considers a type as written (e.g. a declaration's), then its generic
+		 * arguments, e.g. {@code String} of {@code List<String>}: as they are
+		 * within it, they are found if the position is on one. A placeholder
+		 * (e.g. {@code T}) is not: it is no class to describe.
+		 */
+		private void consider(final ClassNode type) {
+			if (type == null || type.isGenericsPlaceHolder()) return;
+			if (contains(type)) found = type;
+			final GenericsType[] generics = type.getGenericsTypes();
+			if (generics == null) return;
+			for (final GenericsType g : generics) {
+				if (g.isPlaceholder()) continue;
+				if (!g.isWildcard()) consider(g.getType());
+				if (g.getUpperBounds() != null) {
+					for (final ClassNode bound : g.getUpperBounds()) consider(bound);
+				}
+				consider(g.getLowerBound());
+			}
+		}
+
+		@Override
+		public void visitClass(final ClassNode node) {
+			// NB: Its supertypes as written, e.g. "Shape" of "extends Shape".
+			consider(node.getUnresolvedSuperClass(false));
+			for (final ClassNode i : node.getInterfaces()) consider(i);
+			super.visitClass(node);
+		}
+
+		@Override
+		public void visitField(final FieldNode node) {
+			consider(node.getOriginType());
+			super.visitField(node);
+		}
+
+		@Override
+		public void visitCastExpression(final CastExpression e) {
+			// NB: Both "(Number) x" and "x as Number".
+			consider(e.getType());
+			super.visitCastExpression(e);
+		}
+
+		@Override
+		public void visitCatchStatement(final CatchStatement statement) {
+			// NB: The type only: the variable has no position of its own.
+			consider(statement.getVariable().getOriginType());
+			super.visitCatchStatement(statement);
 		}
 
 		@Override
@@ -1171,8 +1227,7 @@ final class TypedAST {
 
 		@Override
 		public void visitDeclarationExpression(final DeclarationExpression e) {
-			final ClassNode type = e.getVariableExpression().getOriginType();
-			if (contains(type)) found = type;
+			consider(e.getVariableExpression().getOriginType());
 			super.visitDeclarationExpression(e);
 		}
 
@@ -1180,7 +1235,7 @@ final class TypedAST {
 		public void visitConstructorCallExpression(final ConstructorCallExpression e) {
 			// NB: On "new", the constructor; on the class's name, the class.
 			if (e.getType().getLineNumber() > 0) {
-				if (contains(e.getType())) found = e.getType();
+				if (contains(e.getType())) consider(e.getType());
 				else if (contains(newRange(e))) found = e;
 			}
 			super.visitConstructorCallExpression(e);
