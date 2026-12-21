@@ -59,6 +59,7 @@ import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
+import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
@@ -67,6 +68,8 @@ import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.control.ResolveVisitor;
+import org.codehaus.groovy.transform.stc.ExtensionMethodNode;
+import org.codehaus.groovy.transform.stc.StaticTypesMarker;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
@@ -75,6 +78,7 @@ import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureInformation;
 import org.eclipse.lsp4j.TextEdit;
@@ -298,10 +302,72 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 					TypedAST.range(node)
 			);
 		}
+		if (node instanceof MethodCallExpression) {
+			final MethodCallExpression call = (MethodCallExpression) node;
+			return callHover(ast, call, TypedAST.range(call.getMethod()));
+		}
+		if (node instanceof StaticMethodCallExpression) {
+			final StaticMethodCallExpression call =
+				(StaticMethodCallExpression) node;
+			return callHover(ast, call, TypedAST.nameRange(call));
+		}
 		return null;
 	}
 
 	// -- Helper methods --
+
+	/**
+	 * Describes the method a call calls, as the type checker resolved it; or
+	 * null if it did not (e.g. a call on an untyped binding).
+	 */
+	private static Hover callHover(final TypedAST ast, final Expression call,
+		final Range range)
+	{
+		final Object target = call.getNodeMetaData(
+			StaticTypesMarker.DIRECT_METHOD_CALL_TARGET);
+		if (!(target instanceof MethodNode)) return null;
+		return new Hover(markup(signature(ast, (MethodNode) target)), range);
+	}
+
+	/**
+	 * A method's declaration, e.g. {@code public int java.lang.String.length()};
+	 * or, for a function the script declares, as it does, e.g.
+	 * {@code def area(int w, h)}.
+	 */
+	private static String signature(final TypedAST ast, final MethodNode m) {
+		final ClassNode owner = m.getDeclaringClass() == null ? null : m
+			.getDeclaringClass().redirect();
+		final boolean function = owner != null && ast.isScriptClass(owner);
+		// NB: Declared in the script, so its parameters' names are known.
+		final boolean declared = owner != null && owner.isPrimaryClassNode();
+		int flags = m.getModifiers() & Modifier.methodModifiers();
+		// NB: Interfaces' methods are abstract unless default; Java does not say.
+		if (owner != null && owner.isInterface()) flags &= ~Modifier.ABSTRACT;
+		// NB: The script's functions are public; it does not say so.
+		if (function) flags &= ~Modifier.PUBLIC;
+		// NB: A GDK method is static, but called on an instance (unless it is a
+		// static extension, e.g. Thread.sleep(long, Closure)).
+		if (m instanceof ExtensionMethodNode && !((ExtensionMethodNode) m)
+			.isStaticExtension()) flags &= ~Modifier.STATIC;
+		final StringBuilder s = new StringBuilder(Modifier.toString(flags));
+		if (s.length() > 0) s.append(' ');
+		s.append(m.isDynamicReturnType() ? "def" : m.getReturnType().toString(
+			false)).append(' ');
+		if (!function && owner != null) s.append(owner.getName()).append('.');
+		s.append(m.getName()).append('(');
+		final List<String> params = new ArrayList<>();
+		for (final Parameter p : m.getParameters()) {
+			if (!declared) params.add(p.getType().toString(false));
+			else if (p.isDynamicTyped()) params.add(p.getName());
+			else params.add(p.getOriginType().toString(false) + " " + p.getName());
+		}
+		return s.append(String.join(", ", params)).append(')').toString();
+	}
+
+	/** Hover text: Markdown, as the hovers' other text is. */
+	private static MarkupContent markup(final String text) {
+		return new MarkupContent("markdown", text);
+	}
 
 	private MarkupContent classMarkup(TypedAST ast, ClassNode type) {
 		final Class<?> cls = ast.toClass(type);

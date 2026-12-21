@@ -611,6 +611,51 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverMethod() {
+		final String text = "'abc'.toUpperCase()";
+		final Hover hover = hover(text, new Position(0, 8));
+		assertEquals(new Range(new Position(0, 6), new Position(0, 17)), hover
+			.getRange());
+		assertEquals("public java.lang.String java.lang.String.toUpperCase()",
+			hover.getContents().getRight().getValue());
+	}
+
+	@Test
+	public void testHoverMethodOfGroovy() {
+		// NB: A GDK method, on the type it extends.
+		final Hover hover = hover("[1, 2].each { }", new Position(0, 8));
+		assertEquals("public java.util.List<T> java.util.List.each(" +
+			"groovy.lang.Closure)", hover.getContents().getRight().getValue());
+	}
+
+	@Test
+	public void testHoverFunctionOfScript() {
+		final String text = "def area(int w, h) { w * h }\narea(1, 2)\n";
+		final Hover hover = hover(text, new Position(1, 1));
+		assertEquals(new Range(new Position(1, 0), new Position(1, 4)), hover
+			.getRange());
+		assertEquals("def area(int w, h)", hover.getContents().getRight()
+			.getValue());
+	}
+
+	@Test
+	public void testHoverStaticallyImportedMethod() {
+		final String text = "import static java.lang.Math.max\nmax(1, 2)\n";
+		final Hover hover = hover(text, new Position(1, 1));
+		assertEquals(new Range(new Position(1, 0), new Position(1, 3)), hover
+			.getRange());
+		assertEquals("public static int java.lang.Math.max(int, int)", hover
+			.getContents().getRight().getValue());
+	}
+
+	@Test
+	public void testHoverMethodUnresolved() {
+		// NB: Neither the call's method, nor the blanks between its arguments.
+		assertNull(hover("x.foo()", new Position(0, 3)));
+		assertNull(hover("'abc'.split( ',' )", new Position(0, 12)));
+	}
+
+	@Test
 	public void testHoverAbstractClass() {
 		final String text = "x = AbstractList";
 		final Hover hover = hover(text, new Position(0, 4));

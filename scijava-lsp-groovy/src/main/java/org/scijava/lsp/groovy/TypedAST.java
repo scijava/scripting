@@ -872,7 +872,7 @@ final class TypedAST {
 	 * {@link ClassNode#isScript()}, which is also true of
 	 * {@code groovy.lang.Script} and its other subclasses.
 	 */
-	private boolean isScriptClass(final ClassNode type) {
+	boolean isScriptClass(final ClassNode type) {
 		if (module == null || !type.isPrimaryClassNode()) return false;
 		for (final MethodNode m : type.getDeclaredMethods("run")) {
 			if (m.isScriptBody()) return true;
@@ -973,6 +973,18 @@ final class TypedAST {
 				.getLastColumnNumber() - 1));
 	}
 
+	/**
+	 * Where a static call's method name is, e.g. {@code max} of
+	 * {@code max(1, 2)} after {@code import static java.lang.Math.max}: unlike
+	 * other calls', it has no node of its own, but starts the call.
+	 */
+	static Range nameRange(final StaticMethodCallExpression e) {
+		final Position start = new Position(e.getLineNumber() - 1, e
+			.getColumnNumber() - 1);
+		return new Range(start, new Position(start.getLine(), start
+			.getCharacter() + e.getMethod().length()));
+	}
+
 	/** Gets the node of the caret marker. */
 	private ASTNode caretNode() {
 		final CaretFinder finder = new CaretFinder();
@@ -1047,7 +1059,11 @@ final class TypedAST {
 		/** True iff the node is in the source and contains the position. */
 		private boolean contains(final ASTNode node) {
 			if (node.getLineNumber() < 0) return false; // NB: Synthetic.
-			final Range range = range(node);
+			return contains(range(node));
+		}
+
+		/** True iff the range contains the position (its end excluded). */
+		private boolean contains(final Range range) {
 			final Position start = range.getStart(), end = range.getEnd();
 			final boolean afterStart = pos.getLine() > start.getLine() || pos
 				.getLine() == start.getLine() && pos.getCharacter() >= start
@@ -1072,7 +1088,8 @@ final class TypedAST {
 
 		@Override
 		public void visitMethodCallExpression(final MethodCallExpression e) {
-			if (contains(e)) found = e;
+			// NB: Only its name: not, e.g., the blanks between its arguments.
+			if (contains(e.getMethod())) found = e;
 			super.visitMethodCallExpression(e);
 		}
 
@@ -1097,7 +1114,7 @@ final class TypedAST {
 
 		@Override
 		public void visitStaticMethodCallExpression(final StaticMethodCallExpression e) {
-			if (contains(e)) found = e;
+			if (e.getLineNumber() > 0 && contains(nameRange(e))) found = e;
 			super.visitStaticMethodCallExpression(e);
 		}
 
