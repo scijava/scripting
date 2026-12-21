@@ -1082,7 +1082,8 @@ final class TypedAST {
 
 		@Override
 		public void visitPropertyExpression(final PropertyExpression e) {
-			if (contains(e)) found = e;
+			// NB: Only its name, but the type is the whole expression's.
+			if (contains(e.getProperty())) found = e;
 			super.visitPropertyExpression(e);
 		}
 

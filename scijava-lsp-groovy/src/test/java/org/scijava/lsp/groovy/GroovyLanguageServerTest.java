@@ -656,6 +656,36 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverProperty() {
+		final String text = "class Shape { String name }\ns = new Shape()\n" +
+			"println s.name\n";
+		final Hover hover = hover(text, new Position(2, 11));
+		assertEquals(new Range(new Position(2, 10), new Position(2, 14)), hover
+			.getRange());
+		assertEquals("java.lang.String Shape.name", hover.getContents().getRight()
+			.getValue());
+	}
+
+	@Test
+	public void testHoverPropertyOfGetter() {
+		final Hover hover = hover("'abc'.bytes", new Position(0, 7));
+		assertEquals("byte[] java.lang.String.bytes", hover.getContents()
+			.getRight().getValue());
+	}
+
+	@Test
+	public void testHoverStaticField() {
+		final Hover hover = hover("x = Math.PI", new Position(0, 9));
+		assertEquals("double java.lang.Math.PI", hover.getContents().getRight()
+			.getValue());
+	}
+
+	@Test
+	public void testHoverPropertyUnresolved() {
+		assertNull(hover("x.foo", new Position(0, 3)));
+	}
+
+	@Test
 	public void testHoverAbstractClass() {
 		final String text = "x = AbstractList";
 		final Hover hover = hover(text, new Position(0, 4));

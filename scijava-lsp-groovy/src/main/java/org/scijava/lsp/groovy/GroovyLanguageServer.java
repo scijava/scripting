@@ -65,6 +65,7 @@ import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
+import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.control.ResolveVisitor;
@@ -311,7 +312,24 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 				(StaticMethodCallExpression) node;
 			return callHover(ast, call, TypedAST.nameRange(call));
 		}
+		if (node instanceof PropertyExpression) {
+			return propertyHover((PropertyExpression) node);
+		}
 		return null;
+	}
+
+	/**
+	 * Describes a property (a field, or a getter's) by its type, and the type of
+	 * what it is of, e.g. {@code byte[] java.lang.String.bytes}; or null if its
+	 * type is unknown.
+	 */
+	private static Hover propertyHover(final PropertyExpression e) {
+		final ClassNode type = TypedAST.typeOf(e);
+		if (type == null) return null;
+		final ClassNode owner = TypedAST.typeOf(e.getObjectExpression());
+		final String of = owner == null ? "" : owner.redirect().getName() + ".";
+		return new Hover(markup(type.toString(false) + " " + of + e
+			.getPropertyAsString()), TypedAST.range(e.getProperty()));
 	}
 
 	// -- Helper methods --
