@@ -974,6 +974,14 @@ final class TypedAST {
 	}
 
 	/**
+	 * Where a constructor call's {@code new} is: from the call's start to its
+	 * class's name, e.g. {@code new } of {@code new Square(4)}.
+	 */
+	static Range newRange(final ConstructorCallExpression e) {
+		return new Range(range(e).getStart(), range(e.getType()).getStart());
+	}
+
+	/**
 	 * Where a static call's method name is, e.g. {@code max} of
 	 * {@code max(1, 2)} after {@code import static java.lang.Math.max}: unlike
 	 * other calls', it has no node of its own, but starts the call.
@@ -1109,7 +1117,11 @@ final class TypedAST {
 
 		@Override
 		public void visitConstructorCallExpression(final ConstructorCallExpression e) {
-			if (contains(e)) found = e;
+			// NB: On "new", the constructor; on the class's name, the class.
+			if (e.getType().getLineNumber() > 0) {
+				if (contains(e.getType())) found = e.getType();
+				else if (contains(newRange(e))) found = e;
+			}
 			super.visitConstructorCallExpression(e);
 		}
 

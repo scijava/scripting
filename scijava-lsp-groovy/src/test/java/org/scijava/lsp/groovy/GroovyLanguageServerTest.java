@@ -686,6 +686,27 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverConstructor() {
+		final String text = "class Square { Square(int n) {} }\n" +
+			"s = new Square(4)\n";
+		final Hover hover = hover(text, new Position(1, 5)); // On "new"
+		assertEquals(new Range(new Position(1, 4), new Position(1, 14)), hover
+			.getRange());
+		assertEquals("public Square(int n)", hover.getContents().getRight()
+			.getValue());
+		// NB: On the class's name, the class.
+		assertEquals("public class Square", hover(text, new Position(1, 10))
+			.getContents().getRight().getValue());
+	}
+
+	@Test
+	public void testHoverConstructorOfJava() {
+		final Hover hover = hover("x = new ArrayList(3)", new Position(0, 4));
+		assertEquals("public java.util.ArrayList(int)", hover.getContents()
+			.getRight().getValue());
+	}
+
+	@Test
 	public void testHoverAbstractClass() {
 		final String text = "x = AbstractList";
 		final Hover hover = hover(text, new Position(0, 4));

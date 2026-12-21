@@ -315,6 +315,12 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		if (node instanceof PropertyExpression) {
 			return propertyHover((PropertyExpression) node);
 		}
+		if (node instanceof ConstructorCallExpression) {
+			final ConstructorCallExpression call = (ConstructorCallExpression) node;
+			// NB: "new" and the class's name, e.g. "new Square".
+			return callHover(ast, call, new Range(TypedAST.newRange(call)
+				.getStart(), TypedAST.range(call.getType()).getEnd()));
+		}
 		return null;
 	}
 
@@ -348,9 +354,10 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 	}
 
 	/**
-	 * A method's declaration, e.g. {@code public int java.lang.String.length()};
-	 * or, for a function the script declares, as it does, e.g.
-	 * {@code def area(int w, h)}.
+	 * A method's or constructor's declaration, e.g.
+	 * {@code public int java.lang.String.length()} or
+	 * {@code public java.util.ArrayList(int)}; or, for a function the script
+	 * declares, as it does, e.g. {@code def area(int w, h)}.
 	 */
 	private static String signature(final TypedAST ast, final MethodNode m) {
 		final ClassNode owner = m.getDeclaringClass() == null ? null : m
@@ -358,7 +365,9 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		final boolean function = owner != null && ast.isScriptClass(owner);
 		// NB: Declared in the script, so its parameters' names are known.
 		final boolean declared = owner != null && owner.isPrimaryClassNode();
-		int flags = m.getModifiers() & Modifier.methodModifiers();
+		final boolean constructor = m instanceof ConstructorNode;
+		int flags = m.getModifiers() & (constructor ? Modifier
+			.constructorModifiers() : Modifier.methodModifiers());
 		// NB: Interfaces' methods are abstract unless default; Java does not say.
 		if (owner != null && owner.isInterface()) flags &= ~Modifier.ABSTRACT;
 		// NB: The script's functions are public; it does not say so.
@@ -369,10 +378,14 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			.isStaticExtension()) flags &= ~Modifier.STATIC;
 		final StringBuilder s = new StringBuilder(Modifier.toString(flags));
 		if (s.length() > 0) s.append(' ');
-		s.append(m.isDynamicReturnType() ? "def" : m.getReturnType().toString(
-			false)).append(' ');
-		if (!function && owner != null) s.append(owner.getName()).append('.');
-		s.append(m.getName()).append('(');
+		if (constructor) s.append(owner == null ? m.getName() : owner.getName());
+		else {
+			s.append(m.isDynamicReturnType() ? "def" : m.getReturnType().toString(
+				false)).append(' ');
+			if (!function && owner != null) s.append(owner.getName()).append('.');
+			s.append(m.getName());
+		}
+		s.append('(');
 		final List<String> params = new ArrayList<>();
 		for (final Parameter p : m.getParameters()) {
 			if (!declared) params.add(p.getType().toString(false));
