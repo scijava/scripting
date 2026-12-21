@@ -1083,6 +1083,13 @@ final class TypedAST {
 		}
 
 		@Override
+		public void visitDeclarationExpression(final DeclarationExpression e) {
+			final ClassNode type = e.getVariableExpression().getOriginType();
+			if (contains(type)) found = type;
+			super.visitDeclarationExpression(e);
+		}
+
+		@Override
 		public void visitConstructorCallExpression(final ConstructorCallExpression e) {
 			if (contains(e)) found = e;
 			super.visitConstructorCallExpression(e);
@@ -1093,6 +1100,7 @@ final class TypedAST {
 			if (contains(e)) found = e;
 			super.visitStaticMethodCallExpression(e);
 		}
+
 	}
 
 	/** Visits every class (including the script itself) of the source. */

@@ -29,6 +29,8 @@
 
 package org.scijava.lsp.groovy;
 
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -270,7 +272,7 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		final String text = doc.text();
 		final Position position = Positions.position(doc.text(), caret);
 		final TypedAST ast = TypedAST.of(text, loader());
-		final ASTNode node = ast.caretNode(position);
+		ASTNode node = ast.caretNode(position);
 
 		if (node instanceof VariableExpression) {
 			final VariableExpression v = (VariableExpression) node;
@@ -284,12 +286,54 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 					TypedAST.range(v)
 			);
 		}
-		else {
-			return null;
+		if (node instanceof ClassExpression) {
+			return new Hover(
+					classMarkup(ast, TypedAST.typeOf((ClassExpression) node)),
+					TypedAST.range(node)
+			);
 		}
+		if (node instanceof ClassNode) {
+			return new Hover(
+					classMarkup(ast, (ClassNode) node),
+					TypedAST.range(node)
+			);
+		}
+		return null;
 	}
 
 	// -- Helper methods --
+
+	private MarkupContent classMarkup(TypedAST ast, ClassNode type) {
+		final Class<?> cls = ast.toClass(type);
+		final StringBuilder s = new StringBuilder();
+		if (cls != null) {
+			String declaration = cls.toGenericString();
+			s.append(declaration.replaceAll("abstract ", ""));
+			final Type superClass = cls.getGenericSuperclass();
+			if (superClass != null && superClass != Object.class) {
+				s.append("\nextends ").append(superClass.getTypeName());
+			}
+			final Type[] superIfaces = cls.getGenericInterfaces();
+			if (superIfaces.length > 0) {
+				s.append("\n")
+						.append(cls.isInterface() ? "extends " : "implements")
+						.append(
+								Arrays.stream(superIfaces)
+										.map(Type::getTypeName)
+										.collect(Collectors.joining(", ")
+										)
+						);
+			}
+		} else {
+			// Declared within the script
+			final String kind = type.isAnnotationDefinition() ? "@interface" : type
+					.isInterface() ? "interface" : type.isEnum() ? "enum" : "class";
+			final String modifiers = Modifier.toString(type.getModifiers() & Modifier
+					.classModifiers());
+			s.append(modifiers.isEmpty() ? "" : modifiers + " ").append(kind).append(" ").append(type.getName());
+		}
+		return new MarkupContent("markdown", s.toString());
+	}
 
 	/** How well arguments fit an overload, best first. */
 	private enum Fit {

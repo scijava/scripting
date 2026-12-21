@@ -594,6 +594,22 @@ public class GroovyLanguageServerTest {
 		assertEquals("java.lang.String a", hover.getContents().getRight().getValue());
 	}
 
+	@Test
+	public void testHoverClass() {
+		final String text = "import java.util.List\na=List.of(1, 2)";
+		final Hover hover = hover(text, new Position(1, 3)); // On top of "List"
+		assertEquals(new Range(new Position(1, 2), new Position(1, 6)), hover.getRange());
+		assertEquals("public interface java.util.List<E>\nextends java.util.SequencedCollection<E>", hover.getContents().getRight().getValue());
+	}
+
+	@Test
+	public void testHoverClassDefinedInScript() {
+		final String text = "class C {}\nC c = new C()";
+		Hover hover = hover(text, new Position(1, 0)); // On top of "C" declaration
+		assertEquals(new Range(new Position(1, 0), new Position(1, 1)), hover.getRange());
+		assertEquals("public class C", hover.getContents().getRight().getValue());
+	}
+
 	// -- Helper methods --
 
 	/** A session about plain Groovy, with a server of its own. */
