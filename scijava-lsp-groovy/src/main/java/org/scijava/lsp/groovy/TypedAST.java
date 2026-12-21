@@ -1089,6 +1089,36 @@ final class TypedAST {
 
 
 		@Override
+		protected void visitConstructorOrMethod(final MethodNode node,
+			final boolean isConstructor)
+		{
+			consider(node.getParameters());
+			super.visitConstructorOrMethod(node, isConstructor);
+		}
+
+		@Override
+		public void visitClosureExpression(final ClosureExpression e) {
+			// NB: An implicit "it" is not in the source, so is not found.
+			if (e.getParameters() != null) consider(e.getParameters());
+			super.visitClosureExpression(e);
+		}
+
+		@Override
+		public void visitForLoop(final ForStatement loop) {
+			final Parameter v = loop.getVariable();
+			if (v != null && v != ForStatement.FOR_LOOP_DUMMY && contains(v)) {
+				found = v;
+			}
+			super.visitForLoop(loop);
+		}
+
+		private void consider(final Parameter[] parameters) {
+			for (final Parameter p : parameters) {
+				if (contains(p)) found = p;
+			}
+		}
+
+		@Override
 		public void visitPropertyExpression(final PropertyExpression e) {
 			// NB: Only its name, but the type is the whole expression's.
 			if (contains(e.getProperty())) found = e;

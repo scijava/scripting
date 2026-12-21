@@ -321,7 +321,25 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			return callHover(ast, call, new Range(TypedAST.newRange(call)
 				.getStart(), TypedAST.range(call.getType()).getEnd()));
 		}
+		if (node instanceof Parameter) return parameterHover((Parameter) node);
 		return null;
+	}
+
+	/**
+	 * Describes a parameter, of a method or closure (or a for loop's variable),
+	 * by its type: as declared, or as the type checker inferred it (e.g. a
+	 * closure's, from what it is given to); or null if it is unknown.
+	 */
+	private static Hover parameterHover(final Parameter p) {
+		final Object inferred = p.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE);
+		// NB: Inferred to be just Object, an untyped parameter says nothing.
+		final boolean known = inferred instanceof ClassNode && !"java.lang.Object"
+			.equals(((ClassNode) inferred).getName());
+		final ClassNode type = known ? (ClassNode) inferred : p.isDynamicTyped()
+			? null : p.getOriginType();
+		if (type == null) return null;
+		return new Hover(markup(type.toString(false) + " " + p.getName()),
+			TypedAST.range(p));
 	}
 
 	/**

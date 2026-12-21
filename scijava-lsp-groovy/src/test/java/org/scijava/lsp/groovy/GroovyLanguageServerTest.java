@@ -699,6 +699,32 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverParameter() {
+		final String text = "def area(int w, h) { w * h }";
+		final Hover hover = hover(text, new Position(0, 13)); // On "w"
+		assertEquals(new Range(new Position(0, 9), new Position(0, 14)), hover
+			.getRange());
+		assertEquals("int w", declaration(hover));
+		// NB: Untyped, so nothing to say.
+		assertNull(hover(text, new Position(0, 16)));
+	}
+
+	@Test
+	public void testHoverParameterOfClosure() {
+		// NB: Its type inferred from what the closure is given to.
+		final Hover hover = hover("['a'].each { x -> println x }",
+			new Position(0, 13));
+		assertEquals("java.lang.String x", declaration(hover));
+	}
+
+	@Test
+	public void testHoverVariableOfForLoop() {
+		final Hover hover = hover("for (String y in ['a']) {}",
+			new Position(0, 12));
+		assertEquals("java.lang.String y", declaration(hover));
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();
