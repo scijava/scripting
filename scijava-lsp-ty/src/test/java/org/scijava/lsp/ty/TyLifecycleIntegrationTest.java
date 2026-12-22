@@ -109,7 +109,7 @@ public class TyLifecycleIntegrationTest {
 					script, script.indexOf("loads")))).get(1, TimeUnit.MINUTES);
 			assertNotNull(hover);
 			final String contents = hover.getContents().getRight().getValue();
-			assertTrue(contents.startsWith("def loads("), contents);
+			assertTrue(contents.startsWith("```python\ndef loads("), contents);
 
 			// The server runs as a process of this JVM's.
 			assertFalse(servers().isEmpty());

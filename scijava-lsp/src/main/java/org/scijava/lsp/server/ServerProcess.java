@@ -30,6 +30,7 @@
 package org.scijava.lsp.server;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -285,12 +286,16 @@ final class ServerProcess {
 		return true;
 	}
 
-	/** What this client can do: plain text documentation, no snippets. */
+	/**
+	 * What this client can do: documentation as Markdown (or plain text),
+	 * signatures as plain text (their documentation is not shown), no snippets.
+	 */
 	private static ClientCapabilities clientCapabilities() {
+		final List<String> markdown = Arrays.asList(MarkupKind.MARKDOWN,
+			MarkupKind.PLAINTEXT);
 		final CompletionItemCapabilities item = new CompletionItemCapabilities(
 			false);
-		item.setDocumentationFormat(Collections.singletonList(
-			MarkupKind.PLAINTEXT));
+		item.setDocumentationFormat(markdown);
 		final CompletionCapabilities completion = new CompletionCapabilities(item);
 		final SignatureInformationCapabilities signature =
 			new SignatureInformationCapabilities(Collections.singletonList(
@@ -299,8 +304,7 @@ final class ServerProcess {
 			new TextDocumentClientCapabilities();
 		text.setCompletion(completion);
 		text.setSignatureHelp(new SignatureHelpCapabilities(signature, false));
-		text.setHover(new HoverCapabilities(Collections.singletonList(
-			MarkupKind.PLAINTEXT), false));
+		text.setHover(new HoverCapabilities(markdown, false));
 		final PublishDiagnosticsCapabilities diagnostics =
 			new PublishDiagnosticsCapabilities();
 		diagnostics.setVersionSupport(true);
