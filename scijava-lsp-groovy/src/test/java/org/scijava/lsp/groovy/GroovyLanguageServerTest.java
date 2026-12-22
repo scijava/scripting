@@ -781,6 +781,21 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverMethodJavadoc() {
+		// NB: The docs come from javadoc.scijava.org, so need it reachable.
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		// Methods, by their parameters' erased types (e.g. E as Object)...
+		assertDocs("Appends the specified element", hover(
+			"x = new ArrayList<String>()\nx.add('y')", new Position(1, 3)));
+		// ...varargs included...
+		assertDocs("Returns a formatted string", hover("String.format('%s', 1)",
+			new Position(0, 9)));
+		// ...and constructors.
+		assertDocs("Constructs an empty list with the specified initial capacity",
+			hover("x = new ArrayList(3)", new Position(0, 4)));
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();
@@ -819,6 +834,12 @@ public class GroovyLanguageServerTest {
 		assertTrue(hover != null && declaration(hover).startsWith(expected), () ->
 			code + " @" + line + ":" + character + ": " + (hover == null ? null
 				: declaration(hover)));
+	}
+
+	/** Asserts a hover's documentation starts as expected. */
+	private static void assertDocs(final String expected, final Hover hover) {
+		final String value = hover.getContents().getRight().getValue();
+		assertTrue(value.contains("\n---\n" + expected), value);
 	}
 
 	/** A hover's text before any javadoc link that follows it. */

@@ -36,13 +36,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * Tests {@link Javadoc}'s parsing, of pages in the layouts of javadoc 17+ and
- * of javadoc 9 to 16 (trimmed from real ones).
+ * Tests {@link Javadoc}'s parsing, of pages in the layouts of javadoc 17+, of
+ * javadoc 9 to 16 and of javadoc 8 (trimmed from real ones).
  */
 public class JavadocTest {
 
 	/** A page as javadoc 17+ writes it. */
-	private static final String MODERN = "<main>" +
+	private static final String JAVADOC17 = "<main>" +
 		"<section class=\"class-description\" id=\"class-description\">" +
 		"<dl class=\"notes\"><dt>Type Parameters:</dt><dd><code>E</code></dd></dl>" +
 		"<hr><div class=\"type-signature\">public interface List</div>" +
@@ -63,7 +63,7 @@ public class JavadocTest {
 		"</section></li></ul></section></main>";
 
 	/** A page as javadoc 9 to 16 writes it. */
-	private static final String CLASSIC = "<div class=\"contentContainer\">" +
+	private static final String JAVADOC9 = "<div class=\"contentContainer\">" +
 		"<div class=\"description\"><ul class=\"blockList\"><li class=\"blockList\">" +
 		"<pre>public class ImagePlus</pre>" +
 		"<div class=\"block\">An ImagePlus contains an ImageProcessor.</div>" +
@@ -85,12 +85,51 @@ public class JavadocTest {
 		"<ul class=\"blockList\"><li class=\"blockList\"><h4>TITLE</h4>" +
 		"<div class=\"block\">The title's key.</div></li></ul></div></div>";
 
+	/**
+	 * A page as javadoc 8 writes it (ImageJ Ops's OpEnvironment, but for its
+	 * constructor and field, as javadoc 8 writes those).
+	 */
+	private static final String JAVADOC8 = "<head>" +
+		"<meta name=\"date\" content=\"2024-08-29\"></head><body>" +
+		"<div class=\"contentContainer\"><div class=\"description\">" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><dl>" +
+		"<dt>All Superinterfaces:</dt><dd><a href=\"Contextual.html\">Contextual" +
+		"</a></dd></dl><hr><br><pre>public interface OpEnvironment</pre>" +
+		"<div class=\"block\">An op environment is the top-level entry point " +
+		"into op execution.</div></li></ul></div><div class=\"summary\">" +
+		"<a href=\"OpEnvironment.html#getMaxThreads--\">getMaxThreads</a>" +
+		"<div class=\"block\">Summary.</div></div><div class=\"details\">" +
+		"<a name=\"OpEnvironment-java.lang.String-\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>OpEnvironment</h4>" +
+		"<div class=\"block\">Creates an environment.</div></li></ul>" +
+		"<a name=\"matcher--\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>matcher</h4>" +
+		"<pre>OpMatchingService&nbsp;matcher()</pre></li></ul>" +
+		"<a name=\"run-java.lang.String-java.lang.Object...-\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>run</h4>" +
+		"<div class=\"block\">Executes the given operation.</div></li></ul>" +
+		"<a name=\"getMaxThreads--\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>getMaxThreads</h4>" +
+		"<div class=\"block\">Gets the maximum number of threads.</div></li></ul>" +
+		"<a name=\"identity-java.lang.Object-\"><!-- --></a>" +
+		"<a name=\"identity-A-\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>identity</h4>" +
+		"<div class=\"block\">Executes the \"identity\" operation.</div></li></ul>" +
+		"<a name=\"slice-java.lang.Object-int:A-boolean-\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>slice</h4>" +
+		"<div class=\"block\">Executes the \"slicewise\" operation.</div></li></ul>" +
+		"<a name=\"date\"><!-- --></a>" +
+		"<ul class=\"blockList\"><li class=\"blockList\"><h4>date</h4>" +
+		"<div class=\"block\">The date.</div></li></ul></div></div></body>";
+
 	@Test
 	public void testClassDescription() {
 		assertEquals("An ordered collection.<p> Unlike sets, lists allow " +
-			"duplicates.", Javadoc.classDescription(MODERN));
+			"duplicates.", Javadoc.classDescription(JAVADOC17));
 		assertEquals("An ImagePlus contains an ImageProcessor.", Javadoc
-			.classDescription(CLASSIC));
+			.classDescription(JAVADOC9));
+		assertEquals("An op environment is the top-level entry point into op " +
+			"execution.", Javadoc.classDescription(JAVADOC8));
 		// NB: Without one, not the summary's first block.
 		assertNull(Javadoc.classDescription(
 			"<section class=\"class-description\" id=\"class-description\"><hr>" +
@@ -100,23 +139,43 @@ public class JavadocTest {
 
 	@Test
 	public void testMemberDescription() {
-		assertEquals("Appends the specified element.", Javadoc.memberDescription(
-			MODERN, "add(java.lang.Object)"));
-		assertEquals("Constructs an ImagePlus.", Javadoc.memberDescription(
-			CLASSIC, "<init>(java.lang.String,java.awt.Image)"));
-		assertEquals("The title's key.", Javadoc.memberDescription(CLASSIC,
+		assertEquals("Appends the specified element.", member(JAVADOC17,
+			"add(java.lang.Object)"));
+		assertEquals("Constructs an ImagePlus.", member(JAVADOC9,
+			"<init>(java.lang.String,java.awt.Image)"));
+		assertEquals("The title's key.", member(JAVADOC9,
 			"TITLE"));
 		// NB: A block may hold divs of its own.
-		assertEquals("Returns the width <div>in pixels</div>.", Javadoc
-			.memberDescription(CLASSIC, "getWidth()"));
-		assertNull(Javadoc.memberDescription(MODERN, "remove(int)"));
+		assertEquals("Returns the width <div>in pixels</div>.", member(JAVADOC9,
+			"getWidth()"));
+		assertNull(member(JAVADOC17, "remove(int)"));
+	}
+
+	@Test
+	public void testMemberDescriptionOfJavadoc8() {
+		// NB: Its anchors are names, with parameters between dashes...
+		assertEquals("Gets the maximum number of threads.", member(JAVADOC8,
+			"getMaxThreads()"));
+		// ...the erased ones too, by generic methods' others...
+		assertEquals("Executes the \"identity\" operation.", member(JAVADOC8,
+			"identity(java.lang.Object)"));
+		// ...with arrays as :A...
+		assertEquals("Executes the \"slicewise\" operation.", member(JAVADOC8,
+			"slice(java.lang.Object,int[],boolean)"));
+		// ...constructors by their class's name...
+		assertEquals("Creates an environment.", member(JAVADOC8,
+			"<init>(java.lang.String)"));
+		// ...and fields by theirs (not, e.g., a meta tag's).
+		assertEquals("The date.", member(JAVADOC8, "date"));
+		assertNull(member(JAVADOC8, "getMaxThreads(int)"));
 	}
 
 	@Test
 	public void testMemberWithoutDescription() {
 		// NB: Not the next member's.
-		assertNull(Javadoc.memberDescription(MODERN, "clear()"));
-		assertNull(Javadoc.memberDescription(CLASSIC, "setTemporary()"));
+		assertNull(member(JAVADOC17, "clear()"));
+		assertNull(member(JAVADOC9, "setTemporary()"));
+		assertNull(member(JAVADOC8, "matcher()"));
 	}
 
 	@Test
@@ -125,14 +184,20 @@ public class JavadocTest {
 		for (final String of : new String[] { "of(java.lang.Object[])",
 			"of(java.lang.Object...)" })
 		{
-			assertEquals("Returns a list of <code>elements</code>.", Javadoc
-				.memberDescription(MODERN, of));
+			assertEquals("Returns a list of <code>elements</code>.", member(
+				JAVADOC17, of));
 		}
 		for (final String format : new String[] {
 			"format(java.lang.String,java.lang.Object[])",
 			"format(java.lang.String,java.lang.Object...)" })
 		{
-			assertEquals("Formats.", Javadoc.memberDescription(CLASSIC, format));
+			assertEquals("Formats.", member(JAVADOC9, format));
+		}
+		for (final String run : new String[] {
+			"run(java.lang.String,java.lang.Object[])",
+			"run(java.lang.String,java.lang.Object...)" })
+		{
+			assertEquals("Executes the given operation.", member(JAVADOC8, run));
 		}
 	}
 
@@ -194,5 +259,12 @@ public class JavadocTest {
 			"` …"));
 		assertTrue(Javadoc.firstParagraphs("```\n" + longer + "\n```", 1)
 			.endsWith(" …\n```"));
+	}
+
+	/** A member's description, from a page above, whose class it knows. */
+	private static String member(final String page, final String anchor) {
+		final String simpleName = page == JAVADOC17 ? "List" : page == JAVADOC9
+			? "ImagePlus" : "OpEnvironment";
+		return Javadoc.memberDescription(page, anchor, simpleName);
 	}
 }

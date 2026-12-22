@@ -81,13 +81,15 @@ public class Javadoc {
 	 *          fully qualified parameter types, e.g. {@code add(java.lang.Object)}
 	 *          or {@code <init>(int)} for methods and constructors (varargs as
 	 *          either {@code T[]} or {@code T...}); just its name for fields.
+	 *          Or null, for no description.
 	 */
 	public static String ofMember(final Class<?> c, final String member) {
+		if (member == null) return null;
 		final String url = ClassIndex.javadocURL(c);
 		if (url == null) return null;
 		final String page = fetch(url);
 		if (page == null) return null;
-		final String html = memberDescription(page, member);
+		final String html = memberDescription(page, member, c.getSimpleName());
 		return html == null ? null : firstParagraphs(toMarkdown(html), 2);
 	}
 
@@ -96,7 +98,7 @@ public class Javadoc {
 	/**
 	 * Gets the HTML of a class's description, from its javadoc page; or null
 	 * if it has none. Javadoc 17+ puts it in a section of id
-	 * {@code class-description}; 9 to 16, in a div of class
+	 * {@code class-description}; 8 to 16, in a div of class
 	 * {@code description}.
 	 */
 	static String classDescription(final String page) {
@@ -109,21 +111,44 @@ public class Javadoc {
 	 * Gets the HTML of a member's description, from its class's javadoc page;
 	 * or null if it has none.
 	 *
-	 * @see #ofMember
+	 * @param member The member's anchor (see {@link #ofMember}).
+	 * @param simpleName The simple name of its class, e.g. {@code ArrayList}:
+	 *          javadoc 8 names constructors' anchors by it.
 	 */
-	static String memberDescription(final String page, final String member) {
+	static String memberDescription(final String page, final String member,
+		final String simpleName)
+	{
 		for (final String anchor : anchors(member)) {
-			// NB: In the page, "<init>" is escaped.
-			final int at = page.indexOf("id=\"" + anchor.replace("<", "&lt;")
-				.replace(">", "&gt;") + "\"");
+			// NB: Javadoc 9+ writes anchors as ids, with "<init>" escaped...
+			int at = page.indexOf("id=\"" + anchor.replace("<", "&lt;").replace(
+				">", "&gt;") + "\"");
+			// ...and javadoc 8 as names, in its own form.
+			if (at < 0) at = page.indexOf("<a name=\"" + javadoc8(anchor,
+				simpleName) + "\"");
 			if (at >= 0) return blockWithin(page, at);
 		}
 		return null;
 	}
 
 	/**
+	 * An anchor as javadoc 8 writes it: its parameters between dashes, arrays
+	 * as {@code :A} and constructors by their class's simple name, e.g.
+	 * {@code run-java.lang.String-java.lang.Object...-} for
+	 * {@code run(java.lang.String,java.lang.Object...)}, {@code size--} for
+	 * {@code size()} and {@code ArrayList-int-} for {@code <init>(int)}.
+	 */
+	private static String javadoc8(final String anchor, final String simpleName) {
+		final int open = anchor.indexOf('(');
+		if (open < 0) return anchor; // NB: A field's: its name, as it is.
+		final String name = anchor.substring(0, open);
+		final String params = anchor.substring(open + 1, anchor.length() - 1);
+		return (name.equals("<init>") ? simpleName : name) + "-" + params.replace(
+			",", "-").replace("[]", ":A") + "-";
+	}
+
+	/**
 	 * The ways a member's anchor may be written: as given; and, for varargs,
-	 * with its last parameter's {@code []} as {@code ...} (as javadoc 9 to 16
+	 * with its last parameter's {@code []} as {@code ...} (as javadoc 8 to 16
 	 * writes it) or the other way round (as 17+ does).
 	 */
 	private static List<String> anchors(final String member) {

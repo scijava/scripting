@@ -382,7 +382,25 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		// NB: Not a GDK method's: the page of the type it extends lacks it.
 		final Class<?> owner = m instanceof ExtensionMethodNode ||
 			m.getDeclaringClass() == null ? null : ast.toClass(m.getDeclaringClass());
-		return new Hover(markup(signature(ast, m), null, owner), range);
+		final String docs = owner == null ? null : Javadoc.ofMember(owner, anchor(
+			ast, m));
+		return new Hover(markup(signature(ast, m), docs, owner), range);
+	}
+
+	/**
+	 * A method's or constructor's anchor in its class's javadoc: its name and
+	 * its parameters' erased types, e.g. {@code add(java.lang.Object)} or
+	 * {@code <init>(int)}; or null if a parameter's class is unknown.
+	 */
+	private static String anchor(final TypedAST ast, final MethodNode m) {
+		final List<String> types = new ArrayList<>();
+		for (final Parameter p : m.getParameters()) {
+			final Class<?> c = ast.toClass(p.getType());
+			if (c == null) return null;
+			// NB: As javadoc writes them, e.g. java.util.Map.Entry, int[].
+			types.add(c.getCanonicalName());
+		}
+		return m.getName() + "(" + String.join(",", types) + ")";
 	}
 
 	/**
