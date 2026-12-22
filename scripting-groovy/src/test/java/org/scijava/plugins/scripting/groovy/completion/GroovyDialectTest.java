@@ -148,8 +148,8 @@ public class GroovyDialectTest {
 				1).get(20, TimeUnit.SECONDS);
 			assertEquals(new Range(new Position(0, 8), new Position(0, 16)), hover
 				.getRange());
-			assertEquals("java.lang.String greeting", hover.getContents().getRight()
-				.getValue());
+			assertEquals("```groovy\njava.lang.String greeting\n```", hover
+				.getContents().getRight().getValue());
 		}
 	}
 

@@ -33,7 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -48,9 +52,7 @@ import javax.script.SimpleScriptContext;
 
 import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.services.LanguageServer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.scijava.Context;
 import org.scijava.lsp.*;
 import org.scijava.lsp.jvm.ClassIndex;
@@ -770,6 +772,15 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverJavadoc() {
+		// NB: Javadoc can only be added when we can reach javadoc.scijava.org
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		final String value = hover("x = ArrayList", new Position(0, 4))
+			.getContents().getRight().getValue();
+		assertTrue(value.contains("\n---\nResizable-array implementation"), value);
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();
@@ -813,8 +824,10 @@ public class GroovyLanguageServerTest {
 	/** A hover's text before any javadoc link that follows it. */
 	private static String declaration(final Hover hover) {
 		final String value = hover.getContents().getRight().getValue();
-		final int link = value.indexOf("\n\n[Javadoc](");
-		return link < 0 ? value : value.substring(0, link);
+		final String open = "```groovy\n";
+		assertTrue(value.startsWith(open), value);
+		return value.substring(open.length(), value.indexOf("\n```", open
+			.length()));
 	}
 
 	/** A session about plain Groovy, with a server of its own. */
@@ -932,6 +945,16 @@ public class GroovyLanguageServerTest {
 	private static List<String> labels(final List<CompletionItem> items) {
 		return items.stream().map(CompletionItem::getLabel).collect(Collectors
 			.toList());
+	}
+
+	private static boolean canReachJavadoc() {
+		try (Socket s = new Socket()) {
+			s.connect(new InetSocketAddress("javadoc.scijava.org", 443), 2000);
+			return true;
+		}
+		catch (final IOException exc) {
+			return false;
+		}
 	}
 
 	@Plugin(type = ScriptDialect.class)

@@ -78,6 +78,7 @@ import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
+import org.eclipse.lsp4j.MarkupKind;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SignatureHelp;
@@ -88,6 +89,7 @@ import org.scijava.lsp.CompletionItems;
 import org.scijava.lsp.Environment;
 import org.scijava.lsp.Positions;
 import org.scijava.lsp.jvm.AbstractInProcessLanguageServer;
+import org.scijava.lsp.jvm.Javadoc;
 import org.scijava.util.Types;
 
 /**
@@ -285,9 +287,8 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			if (type == null) {
 				return null;
 			}
-            String s = type.toString(false) + " " + v.getName();
 			return new Hover(
-					new MarkupContent("markdown", s),
+					markup(type.toString(false) + " " + v.getName()),
 					TypedAST.range(v)
 			);
 		}
@@ -381,12 +382,12 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		// NB: Not a GDK method's: the page of the type it extends lacks it.
 		final Class<?> owner = m instanceof ExtensionMethodNode ||
 			m.getDeclaringClass() == null ? null : ast.toClass(m.getDeclaringClass());
-		return new Hover(markup(signature(ast, m) + javadocLink(owner)), range);
+		return new Hover(markup(signature(ast, m), null, owner), range);
 	}
 
 	/**
-	 * A link to a class's javadoc, to follow a hover's text; or nothing if it
-	 * has none known (e.g. a class the script declares).
+	 * A link to a class's javadoc, to end a hover's text; or nothing if it has
+	 * none known (e.g. a class the script declares).
 	 */
 	private static String javadocLink(final Class<?> c) {
 		final String url = c == null ? null : ClassIndex.javadocURL(c);
@@ -435,9 +436,28 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		return s.append(String.join(", ", params)).append(')').toString();
 	}
 
-	/** Hover text: Markdown, as the hovers' other text is. */
-	private static MarkupContent markup(final String text) {
-		return new MarkupContent("markdown", text);
+	/** Hover text of a declaration alone. */
+	private static MarkupContent markup(final String declaration) {
+		return markup(declaration, null, null);
+	}
+
+	/**
+	 * Hover text, as Markdown, laid out as language servers commonly do: the
+	 * declaration, as code; then, below a rule, its documentation; then a link
+	 * to its class's javadoc.
+	 *
+	 * @param declaration E.g. {@code public int java.lang.String.length()}.
+	 * @param docs Its documentation, as Markdown; or null if none.
+	 * @param c The class whose javadoc to link to; or null for no link.
+	 */
+	private static MarkupContent markup(final String declaration,
+		final String docs, final Class<?> c)
+	{
+		final StringBuilder s = new StringBuilder("```groovy\n").append(
+			declaration).append("\n```");
+		if (docs != null && !docs.isEmpty()) s.append("\n---\n").append(docs);
+		s.append(javadocLink(c));
+		return new MarkupContent(MarkupKind.MARKDOWN, s.toString());
 	}
 
 	private MarkupContent classMarkup(TypedAST ast, ClassNode type) {
@@ -474,8 +494,8 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			final String modifiers = Modifier.toString(flags);
 			s.append(modifiers.isEmpty() ? "" : modifiers + " ").append(kind).append(" ").append(type.getName());
 		}
-		s.append(javadocLink(cls));
-		return new MarkupContent("markdown", s.toString());
+		return markup(s.toString(), cls == null ? null : Javadoc.ofClass(cls),
+			cls);
 	}
 
 	/** How well arguments fit an overload, best first. */
