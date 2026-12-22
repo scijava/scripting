@@ -85,7 +85,7 @@ public class CodeIntelligenceUITest {
 			}
 		};
 		final HoverToolTipSupplier supplier = new HoverToolTipSupplier(
-			FakeServers.session(server), null);
+			FakeServers.session(server), null, (url) -> {});
 		final String text = "x.dumps(1)";
 		assertEquals("<html><pre>Serialize.</pre></html>", supplier.toolTip(text,
 			3));
@@ -190,7 +190,7 @@ public class CodeIntelligenceUITest {
 				});
 				session.setProgressListener(progress -> told.incrementAndGet());
 				return session;
-			}, null, () -> null);
+			}, null, () -> null, null);
 		final RSyntaxTextArea[] area = { null };
 		SwingUtilities.invokeAndWait(() -> {
 			area[0] = new RSyntaxTextArea("x = 1");
