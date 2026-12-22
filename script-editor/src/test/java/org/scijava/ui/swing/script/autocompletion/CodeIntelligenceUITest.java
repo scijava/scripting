@@ -99,6 +99,22 @@ public class CodeIntelligenceUITest {
 		assertEquals(1, asked.get());
 	}
 
+	/**
+	 * Tests that a hover's Markdown is shown as HTML: code blocks, rules, inline
+	 * code and links.
+	 */
+	@Test
+	public void testHoverMarkdown() {
+		final Hover hover = new Hover(new MarkupContent(MarkupKind.MARKDOWN,
+			"```groovy\nboolean add(E)\n```\n---\nAppends the `element`.\n\n" +
+				"[Javadoc](https://example.org/List.html)"));
+		// NB: Code as tt, which Swing's style sheet does not make small.
+		assertEquals("<pre><tt class=\"language-groovy\">boolean add(E)\n" +
+			"</tt></pre>\n<hr />\n<p>Appends the <tt>element</tt>.</p>\n" +
+			"<p><a href=\"https://example.org/List.html\">Javadoc</a></p>",
+			HoverToolTipSupplier.html(hover));
+	}
+
 	@Test
 	public void testTruncate() {
 		final StringBuilder long_ = new StringBuilder("<pre>");
@@ -106,7 +122,7 @@ public class CodeIntelligenceUITest {
 		final String cut = HoverToolTipSupplier.truncate(long_.append("</pre>")
 			.toString());
 		assertTrue(cut.contains("line 24"));
-        assertFalse(cut.contains("line 25"));
+		assertFalse(cut.contains("line 25"));
 		assertTrue(cut.endsWith("…</pre>"));
 		assertEquals("<pre>short</pre>", HoverToolTipSupplier.truncate(
 			"<pre>short</pre>"));

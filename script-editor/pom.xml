@@ -151,6 +151,7 @@
 		<!-- Dependency versions -->
 		<flatlaf.version>3.8</flatlaf.version> <!-- scijava-pom 45.1.0: 3.7.2 -->
 		<rsyntaxtextarea.version>4.0.1</rsyntaxtextarea.version> <!-- scijava-pom 45.1.0: 3.6.3 -->
+		<commonmark.version>0.33.0</commonmark.version> <!-- scijava-pom 45.1.0: none -->
 		<!-- NB: autocomplete and languagesupport must match rsyntaxtextarea's major version. -->
 		<autocomplete.version>4.0.0</autocomplete.version> <!-- scijava-pom 45.1.0: 3.3.2 -->
 		<languagesupport.version>4.0.0</languagesupport.version> <!-- scijava-pom 45.1.0: 3.3.0 -->
@@ -219,6 +220,11 @@
 		<dependency>
 			<groupId>org.scijava</groupId>
 			<artifactId>batch-processor</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.commonmark</groupId>
+			<artifactId>commonmark</artifactId>
+			<version>${commonmark.version}</version>
 		</dependency>
 
 		<!-- Test scope dependencies -->
