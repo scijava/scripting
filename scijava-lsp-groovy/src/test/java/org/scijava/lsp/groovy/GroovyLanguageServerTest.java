@@ -38,10 +38,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -601,7 +598,12 @@ public class GroovyLanguageServerTest {
 		final String text = "import java.util.List\na=List.of(1, 2)";
 		final Hover hover = hover(text, new Position(1, 3)); // On top of "List"
 		assertEquals(new Range(new Position(1, 2), new Position(1, 6)), hover.getRange());
-		assertEquals("public interface java.util.List<E>\nextends java.util.SequencedCollection<E>", declaration(hover));
+		final List<String> expected = Arrays.asList(
+			"public interface java.util.List<E>\nextends java.util.Collection<E>", // Java 20-
+			"public interface java.util.List<E>\nextends java.util.SequencedCollection<E>" // Java 21+
+		);
+		final String actual = declaration(hover);
+		assertTrue(expected.stream().anyMatch(actual::equals));
 	}
 
 	@Test
