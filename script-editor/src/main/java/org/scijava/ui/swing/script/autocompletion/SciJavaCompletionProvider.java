@@ -49,6 +49,8 @@ import javax.swing.SwingUtilities;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.JTextComponent;
 
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
@@ -289,13 +291,21 @@ public class SciJavaCompletionProvider extends DefaultCompletionProvider {
 		return sb.toString();
 	}
 
-	/** Converts documentation to HTML: Markdown as is (it allows HTML). */
+	/** Renders Markdown as HTML. NB: HTML within it is kept, as Markdown allows. */
+	private static final Parser FROM_MARKDOWN = Parser.builder().build();
+	private static final HtmlRenderer TO_HTML = HtmlRenderer.builder().build();
+
+	/** Converts documentation to HTML; Markdown is rendered. */
 	static String html(final Either<String, MarkupContent> doc) {
 		if (doc == null) return null;
 		final String text;
 		if (doc.isLeft()) text = "<pre>" + escapeHTML(doc.getLeft()) + "</pre>";
 		else if (MarkupKind.MARKDOWN.equals(doc.getRight().getKind())) {
-			text = doc.getRight().getValue();
+			final String md = doc.getRight().getValue();
+			// NB: As tt, not code, which Swing's style sheet makes small.
+			// (Swing's HTML is currently 3.2, where tt is not deprecated)
+			text = md == null ? null : TO_HTML.render(FROM_MARKDOWN.parse(md)).trim()
+				.replace("<code", "<tt").replace("</code>", "</tt>");
 		}
 		else text = "<pre>" + escapeHTML(doc.getRight().getValue()) + "</pre>";
 		return text == null || text.isEmpty() || text.equals("<pre></pre>") ? null

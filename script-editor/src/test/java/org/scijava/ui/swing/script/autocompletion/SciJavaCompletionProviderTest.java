@@ -363,7 +363,7 @@ public class SciJavaCompletionProviderTest {
 		final FakeServer server = new FakeServer();
 		final LanguageServerLanguageSupport support =
 			new LanguageServerLanguageSupport(() -> FakeServers.session(server),
-				null, () -> file);
+				null, () -> file, null);
 		support.install(area);
 		// NB: Sessions tell their servers off the caller's thread.
 		for (int i = 0; i < 500 && server.opened.isEmpty(); i++) {

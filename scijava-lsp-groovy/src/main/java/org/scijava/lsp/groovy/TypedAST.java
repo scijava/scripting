@@ -49,16 +49,19 @@ import java.util.regex.Pattern;
 
 import javax.script.ScriptContext;
 
-import groovy.lang.Script;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
+import org.codehaus.groovy.ast.FieldNode;
+import org.codehaus.groovy.ast.GenericsType;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
+import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ClosureExpression;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
@@ -85,6 +88,8 @@ import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor;
 import org.codehaus.groovy.transform.stc.StaticTypesMarker;
 import org.codehaus.groovy.transform.stc.TypeCheckingContext;
 import org.codehaus.groovy.transform.stc.TypeCheckingExtension;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.scijava.util.Types;
 
 /**
@@ -871,7 +876,7 @@ final class TypedAST {
 	 * {@link ClassNode#isScript()}, which is also true of
 	 * {@code groovy.lang.Script} and its other subclasses.
 	 */
-	private boolean isScriptClass(final ClassNode type) {
+	boolean isScriptClass(final ClassNode type) {
 		if (module == null || !type.isPrimaryClassNode()) return false;
 		for (final MethodNode m : type.getDeclaredMethods("run")) {
 			if (m.isScriptBody()) return true;
@@ -965,9 +970,70 @@ final class TypedAST {
 
 	// -- Helper methods --
 
+	/** Where a node is in the source, as an LSP range (0-based, end exclusive). */
+	static Range range(final ASTNode node) {
+		return new Range(new Position(node.getLineNumber() - 1, node
+			.getColumnNumber() - 1), new Position(node.getLastLineNumber() - 1, node
+				.getLastColumnNumber() - 1));
+	}
+
+	/**
+	 * Where a method's name is in its declaration, e.g. {@code area} of
+	 * {@code def area(int w, h) { ... }} (a constructor's: its class's), or
+	 * null if it is not in the source. NB: Groovy keeps no position of its
+	 * own for it, so it is looked for: as the first word of the method's text
+	 * that is its name, followed by {@code (}.
+	 */
+	Range nameRange(final MethodNode m) {
+		if (m.getLineNumber() < 1 || m.isScriptBody()) return null;
+		String name = m instanceof ConstructorNode ? m.getDeclaringClass()
+			.getNameWithoutPackage() : m.getName();
+		name = name.substring(name.lastIndexOf('$') + 1); // NB: Nested class.
+		final Pattern declared = Pattern.compile("(?<![\\w$])" + Pattern.quote(
+			name) + "\\s*\\(");
+		for (int line = m.getLineNumber(); line <= m.getLastLineNumber(); line++) {
+			final String text = source.getSource().getLine(line, null);
+			if (text == null) return null;
+			final int from = line == m.getLineNumber() ? m.getColumnNumber() - 1 : 0;
+			final Matcher match = declared.matcher(text);
+			if (match.find(Math.min(Math.max(from, 0), text.length()))) {
+				return new Range(new Position(line - 1, match.start()), new Position(
+					line - 1, match.start() + name.length()));
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Where a constructor call's {@code new} is: from the call's start to its
+	 * class's name, e.g. {@code new } of {@code new Square(4)}.
+	 */
+	static Range newRange(final ConstructorCallExpression e) {
+		return new Range(range(e).getStart(), range(e.getType()).getStart());
+	}
+
+	/**
+	 * Where a static call's method name is, e.g. {@code max} of
+	 * {@code max(1, 2)} after {@code import static java.lang.Math.max}: unlike
+	 * other calls', it has no node of its own, but starts the call.
+	 */
+	static Range nameRange(final StaticMethodCallExpression e) {
+		final Position start = new Position(e.getLineNumber() - 1, e
+			.getColumnNumber() - 1);
+		return new Range(start, new Position(start.getLine(), start
+			.getCharacter() + e.getMethod().length()));
+	}
+
 	/** Gets the node of the caret marker. */
 	private ASTNode caretNode() {
 		final CaretFinder finder = new CaretFinder();
+		visit(finder);
+		return finder.found;
+	}
+
+	/** Gets the node of the caret marker. */
+	public ASTNode caretNode(final Position position) {
+		final NodeFinder finder = new NodeFinder(position);
 		visit(finder);
 		return finder.found;
 	}
@@ -1016,6 +1082,171 @@ final class TypedAST {
 			if (CARET.equals(e.getMethodAsString())) found = e.getMethod();
 			super.visitMethodCallExpression(e);
 		}
+	}
+
+	/** Finds the node of the caret marker. */
+	private class NodeFinder extends Visitor {
+
+		private ASTNode found;
+		private final Position pos;
+
+		public NodeFinder(Position pos) {
+			this.found = null;
+			this.pos = pos;
+		}
+
+		/** True iff the node is in the source and contains the position. */
+		private boolean contains(final ASTNode node) {
+			if (node.getLineNumber() < 0) return false; // NB: Synthetic.
+			return contains(range(node));
+		}
+
+		/** True iff the range contains the position (its end excluded). */
+		private boolean contains(final Range range) {
+			final Position start = range.getStart(), end = range.getEnd();
+			final boolean afterStart = pos.getLine() > start.getLine() || pos
+				.getLine() == start.getLine() && pos.getCharacter() >= start
+					.getCharacter();
+			final boolean beforeEnd = pos.getLine() < end.getLine() || pos
+				.getLine() == end.getLine() && pos.getCharacter() < end.getCharacter();
+			return afterStart && beforeEnd;
+		}
+
+		@Override
+		public void visitVariableExpression(final VariableExpression e) {
+			if (contains(e)) found = e;
+			super.visitVariableExpression(e);
+		}
+
+
+		@Override
+		protected void visitConstructorOrMethod(final MethodNode node,
+			final boolean isConstructor)
+		{
+			// NB: Only its name, not the whole method (e.g. its body's blanks).
+			final Range name = nameRange(node);
+			if (name != null && contains(name)) found = node;
+			consider(node.getReturnType());
+			consider(node.getParameters());
+			super.visitConstructorOrMethod(node, isConstructor);
+		}
+
+		@Override
+		public void visitClosureExpression(final ClosureExpression e) {
+			// NB: An implicit "it" is not in the source, so is not found.
+			if (e.getParameters() != null) consider(e.getParameters());
+			super.visitClosureExpression(e);
+		}
+
+		@Override
+		public void visitForLoop(final ForStatement loop) {
+			final Parameter v = loop.getVariable();
+			if (v != null && v != ForStatement.FOR_LOOP_DUMMY) {
+				if (contains(v)) found = v;
+				consider(v.getOriginType());
+			}
+			super.visitForLoop(loop);
+		}
+
+		private void consider(final Parameter[] parameters) {
+			for (final Parameter p : parameters) {
+				if (contains(p)) found = p;
+				// NB: Its type, as written, is within it, e.g. "int" of "int w".
+				consider(p.getOriginType());
+			}
+		}
+
+		/**
+		 * Considers a type as written (e.g. a declaration's), then its generic
+		 * arguments, e.g. {@code String} of {@code List<String>}: as they are
+		 * within it, they are found if the position is on one. A placeholder
+		 * (e.g. {@code T}) is not: it is no class to describe.
+		 */
+		private void consider(final ClassNode type) {
+			if (type == null || type.isGenericsPlaceHolder()) return;
+			if (contains(type)) found = type;
+			final GenericsType[] generics = type.getGenericsTypes();
+			if (generics == null) return;
+			for (final GenericsType g : generics) {
+				if (g.isPlaceholder()) continue;
+				if (!g.isWildcard()) consider(g.getType());
+				if (g.getUpperBounds() != null) {
+					for (final ClassNode bound : g.getUpperBounds()) consider(bound);
+				}
+				consider(g.getLowerBound());
+			}
+		}
+
+		@Override
+		public void visitClass(final ClassNode node) {
+			// NB: Its supertypes as written, e.g. "Shape" of "extends Shape".
+			consider(node.getUnresolvedSuperClass(false));
+			for (final ClassNode i : node.getInterfaces()) consider(i);
+			super.visitClass(node);
+		}
+
+		@Override
+		public void visitField(final FieldNode node) {
+			consider(node.getOriginType());
+			super.visitField(node);
+		}
+
+		@Override
+		public void visitCastExpression(final CastExpression e) {
+			// NB: Both "(Number) x" and "x as Number".
+			consider(e.getType());
+			super.visitCastExpression(e);
+		}
+
+		@Override
+		public void visitCatchStatement(final CatchStatement statement) {
+			// NB: The type only: the variable has no position of its own.
+			consider(statement.getVariable().getOriginType());
+			super.visitCatchStatement(statement);
+		}
+
+		@Override
+		public void visitPropertyExpression(final PropertyExpression e) {
+			// NB: Only its name, but the type is the whole expression's.
+			if (contains(e.getProperty())) found = e;
+			super.visitPropertyExpression(e);
+		}
+
+		@Override
+		public void visitMethodCallExpression(final MethodCallExpression e) {
+			// NB: Only its name: not, e.g., the blanks between its arguments.
+			if (contains(e.getMethod())) found = e;
+			super.visitMethodCallExpression(e);
+		}
+
+		@Override
+		public void visitClassExpression(final ClassExpression e) {
+			if (contains(e)) found = e;
+			super.visitClassExpression(e);
+		}
+
+		@Override
+		public void visitDeclarationExpression(final DeclarationExpression e) {
+			consider(e.getVariableExpression().getOriginType());
+			super.visitDeclarationExpression(e);
+		}
+
+		@Override
+		public void visitConstructorCallExpression(final ConstructorCallExpression e) {
+			// NB: On "new", the constructor; on the class's name, the class.
+			if (e.getType().getLineNumber() > 0) {
+				if (contains(e.getType())) consider(e.getType());
+				else if (contains(newRange(e))) found = e;
+			}
+			super.visitConstructorCallExpression(e);
+		}
+
+		@Override
+		public void visitStaticMethodCallExpression(final StaticMethodCallExpression e) {
+			if (e.getLineNumber() > 0 && contains(nameRange(e))) found = e;
+			super.visitStaticMethodCallExpression(e);
+		}
+
 	}
 
 	/** Visits every class (including the script itself) of the source. */

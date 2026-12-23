@@ -38,7 +38,13 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import javax.script.ScriptContext;
+import javax.script.SimpleScriptContext;
+
 import org.eclipse.lsp4j.Diagnostic;
+import org.eclipse.lsp4j.Hover;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -127,6 +133,24 @@ public class GroovyDialectTest {
 		assertEquals(1, found.get(0).getRange().getStart().getLine());
 		assertEquals("The variable [nme] is undeclared.", found.get(0)
 			.getMessage().getLeft());
+	}
+
+	@Test
+	public void testHoverVariableOfLiveInterpreter() throws Exception {
+		// NB: The header declares the interpreter's variables, with their types.
+		final ScriptContext live = new SimpleScriptContext();
+		live.setAttribute("greeting", "hi", ScriptContext.ENGINE_SCOPE);
+		final String script = "println greeting\n";
+		try (ScriptSession session = new ScriptSession(context.service(
+			LanguageServerService.class), groovy, live))
+		{
+			final Hover hover = session.hover(script, script.indexOf("greeting") +
+				1).get(20, TimeUnit.SECONDS);
+			assertEquals(new Range(new Position(0, 8), new Position(0, 16)), hover
+				.getRange());
+			assertEquals("```groovy\njava.lang.String greeting\n```", hover
+				.getContents().getRight().getValue());
+		}
 	}
 
 	/** The problems the Groovy server finds in a script, once sent. */

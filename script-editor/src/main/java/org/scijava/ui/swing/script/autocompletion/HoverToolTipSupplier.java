@@ -30,17 +30,22 @@
 package org.scijava.ui.swing.script.autocompletion;
 
 import java.awt.event.MouseEvent;
+import java.net.URL;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkedString;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
+import org.fife.ui.rsyntaxtextarea.focusabletip.FocusableTip;
 import org.fife.ui.rtextarea.RTextArea;
 import org.fife.ui.rtextarea.ToolTipSupplier;
 import org.scijava.lsp.ScriptSession;
 import org.scijava.log.Logger;
+
+import javax.swing.event.HyperlinkEvent;
 
 /**
  * Shows what the language server knows about the code under the mouse
@@ -63,20 +68,47 @@ public class HoverToolTipSupplier implements ToolTipSupplier {
 
 	private final ScriptSession session;
 	private final Logger log;
+	private final Consumer<URL> links;
+
+	private FocusableTip tip;
 
 	/** The last question (text and word), and its answer. */
 	private String askedText;
 	private int askedWord = -1;
 	private CompletableFuture<Hover> answer;
 
-	public HoverToolTipSupplier(final ScriptSession session, final Logger log) {
+	/**
+	 * @param session The session to ask about the code.
+	 * @param log Where to report problems, or null.
+	 * @param links Opens the links clicked in tooltips (e.g. in a browser), or
+	 *          null to open none.
+	 */
+	public HoverToolTipSupplier(final ScriptSession session, final Logger log,
+		final Consumer<URL> links)
+	{
 		this.session = session;
 		this.log = log;
+		this.links = links;
 	}
 
 	@Override
 	public String getToolTipText(final RTextArea textArea, final MouseEvent e) {
-		return toolTip(textArea.getText(), textArea.viewToModel2D(e.getPoint()));
+		final String html = toolTip(textArea.getText(), textArea.viewToModel2D(e.getPoint()));
+		if (tip == null) tip = new FocusableTip(textArea, link -> {
+			if (link.getEventType() == HyperlinkEvent.EventType.ACTIVATED) open(link.getURL());
+		});
+		if (html == null) tip.possiblyDisposeOfTipWindow();
+		else tip.toolTipRequested(e, html);
+		return null;
+	}
+
+	private void open(final URL url) {
+		if (links != null && url != null) links.accept(url);
+	}
+
+	/** Closes the tooltip, if one is showing (e.g. when uninstalled). */
+	public void dispose() {
+		if (tip != null) tip.possiblyDisposeOfTipWindow();
 	}
 
 	/** Gets the tooltip for an offset of a text, or null if none. */

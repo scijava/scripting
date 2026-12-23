@@ -29,6 +29,8 @@
 
 package org.scijava.lsp.jvm;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -48,5 +50,24 @@ public class ClassIndexTest {
 		assertTrue(ClassIndex.findClassNamesForPackage("java.util").anyMatch(
 			"java.util.HashMap"::equals));
 		assertTrue(ClassIndex.isCacheReady());
+	}
+
+	@Test
+	public void testJavadocURL() {
+		final String jdk = ClassIndex.SCIJAVA_JAVADOC_URL + "Java";
+		final String list = ClassIndex.javadocURL(java.util.List.class);
+		assertTrue(list.startsWith(jdk), list);
+		assertTrue(list.endsWith("/java.base/java/util/List.html"), list);
+		// NB: Nested classes' pages are named with their outer classes.
+		assertTrue(ClassIndex.javadocURL(java.util.Map.Entry.class).endsWith(
+			"/java.base/java/util/Map.Entry.html"));
+		assertTrue(ClassIndex.javadocURL(javax.net.ssl.SSLContext.class)
+			.endsWith("/java.base/javax/net/ssl/SSLContext.html"));
+		assertEquals(ClassIndex.SCIJAVA_JAVADOC_URL +
+			"SciJava/org/scijava/Context.html", ClassIndex.javadocURL(
+				org.scijava.Context.class));
+		assertNull(ClassIndex.javadocURL(int.class));
+		assertNull(ClassIndex.javadocURL(String[].class));
+		assertNull(ClassIndex.javadocURL(org.eclipse.lsp4j.Position.class));
 	}
 }
