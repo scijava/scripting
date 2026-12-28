@@ -473,9 +473,10 @@ public class Javadoc {
                 return PAGES.get(s);
             }
         }
+        HttpURLConnection conn = null;
         try {
             URL url = URI.create(s).toURL();
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) url.openConnection();
 
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
@@ -494,6 +495,10 @@ public class Javadoc {
         catch (final IOException | IllegalArgumentException e) {
             // NB: e.g. offline, or timed out: no docs, rather than no hover.
             return null;
+        }
+        finally {
+            // NB: Else it stays open if the request failed, e.g. with a 404.
+            if (conn != null) conn.disconnect();
         }
     }
 }
