@@ -83,7 +83,6 @@ import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureInformation;
-import org.eclipse.lsp4j.TextEdit;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.lsp.CompletionItems;
 import org.scijava.lsp.Environment;
@@ -318,7 +317,13 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			return callHover(ast, call, TypedAST.nameRange(call));
 		}
 		if (node instanceof PropertyExpression) {
-			return propertyHover((PropertyExpression) node);
+			final PropertyExpression e = (PropertyExpression) node;
+			final ClassNode type = TypedAST.typeOf(e);
+			if (type == null) return null;
+			final ClassNode owner = TypedAST.typeOf(e.getObjectExpression());
+			final String of = owner == null ? "" : owner.redirect().getName() + ".";
+			return new Hover(markup(type.toString(false) + " " + of + e
+					.getPropertyAsString()), TypedAST.range(e.getProperty()));
 		}
 		if (node instanceof ConstructorCallExpression) {
 			final ConstructorCallExpression call = (ConstructorCallExpression) node;
@@ -326,44 +331,24 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			return callHover(ast, call, new Range(TypedAST.newRange(call)
 				.getStart(), TypedAST.range(call.getType()).getEnd()));
 		}
-		if (node instanceof Parameter) return parameterHover((Parameter) node);
+		if (node instanceof Parameter) {
+			final Parameter p = (Parameter) node;
+			final Object inferred = p.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE);
+			// NB: Inferred to be just Object, an untyped parameter says nothing.
+			final boolean known = inferred instanceof ClassNode && !"java.lang.Object"
+					.equals(((ClassNode) inferred).getName());
+			final ClassNode type = known ? (ClassNode) inferred : p.isDynamicTyped()
+					? null : p.getOriginType();
+			if (type == null) return null;
+			return new Hover(markup(type.toString(false) + " " + p.getName()),
+					TypedAST.range(p));
+		}
 		if (node instanceof MethodNode) {
 			// NB: A declaration's name, e.g. "area" of "def area(int w, h) {".
 			final MethodNode m = (MethodNode) node;
 			return new Hover(markup(signature(ast, m)), ast.nameRange(m));
 		}
 		return null;
-	}
-
-	/**
-	 * Describes a parameter, of a method or closure (or a for loop's variable),
-	 * by its type: as declared, or as the type checker inferred it (e.g. a
-	 * closure's, from what it is given to); or null if it is unknown.
-	 */
-	private static Hover parameterHover(final Parameter p) {
-		final Object inferred = p.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE);
-		// NB: Inferred to be just Object, an untyped parameter says nothing.
-		final boolean known = inferred instanceof ClassNode && !"java.lang.Object"
-			.equals(((ClassNode) inferred).getName());
-		final ClassNode type = known ? (ClassNode) inferred : p.isDynamicTyped()
-			? null : p.getOriginType();
-		if (type == null) return null;
-		return new Hover(markup(type.toString(false) + " " + p.getName()),
-			TypedAST.range(p));
-	}
-
-	/**
-	 * Describes a property (a field, or a getter's) by its type, and the type of
-	 * what it is of, e.g. {@code byte[] java.lang.String.bytes}; or null if its
-	 * type is unknown.
-	 */
-	private static Hover propertyHover(final PropertyExpression e) {
-		final ClassNode type = TypedAST.typeOf(e);
-		if (type == null) return null;
-		final ClassNode owner = TypedAST.typeOf(e.getObjectExpression());
-		final String of = owner == null ? "" : owner.redirect().getName() + ".";
-		return new Hover(markup(type.toString(false) + " " + of + e
-			.getPropertyAsString()), TypedAST.range(e.getProperty()));
 	}
 
 	// -- Helper methods --
@@ -1095,9 +1080,4 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		return name == null ? "Object" : name;
 	}
 
-	/** An edit importing a class (for tests). */
-	static TextEdit importEdit(final Document doc, final String className) {
-		final int at = importOffset(doc.text(), className);
-		return at < 0 ? null : insert(doc, at, "import " + className + "\n");
-	}
 }
