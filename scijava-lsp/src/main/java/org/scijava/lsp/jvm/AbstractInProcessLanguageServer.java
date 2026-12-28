@@ -431,7 +431,7 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 				}
 				final Optional<LanguageClient> c = client();
 				// NB: Only if still current.
-				if (!c.isPresent() || docs.get(doc.uri) != doc ||
+				if (c.isEmpty() || docs.get(doc.uri) != doc ||
 					doc.version != version)
 				{
 					return;
