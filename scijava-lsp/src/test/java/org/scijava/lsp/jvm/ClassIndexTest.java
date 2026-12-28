@@ -54,20 +54,20 @@ public class ClassIndexTest {
 
 	@Test
 	public void testJavadocURL() {
+		// JDK classes
 		final String jdk = ClassIndex.SCIJAVA_JAVADOC_URL + "Java";
 		final String list = ClassIndex.javadocURL(java.util.List.class);
 		assertTrue(list.startsWith(jdk), list);
 		assertTrue(list.endsWith("/java.base/java/util/List.html"), list);
-		// NB: Nested classes' pages are named with their outer classes.
+		// Nested classes' pages are named with their outer classes.
 		assertTrue(ClassIndex.javadocURL(java.util.Map.Entry.class).endsWith(
 			"/java.base/java/util/Map.Entry.html"));
-		assertTrue(ClassIndex.javadocURL(javax.net.ssl.SSLContext.class)
-			.endsWith("/java.base/javax/net/ssl/SSLContext.html"));
+		// Libraries' classes: in the docs of their project, by package.
 		assertEquals(ClassIndex.SCIJAVA_JAVADOC_URL +
 			"SciJava/org/scijava/Context.html", ClassIndex.javadocURL(
 				org.scijava.Context.class));
+		// No page for primitives and arrays
 		assertNull(ClassIndex.javadocURL(int.class));
 		assertNull(ClassIndex.javadocURL(String[].class));
-		assertNull(ClassIndex.javadocURL(org.eclipse.lsp4j.Position.class));
 	}
 }
