@@ -56,6 +56,16 @@ public class Javadoc {
       }
     };
 
+	/**
+	 * Some javadocs are taken directly from the supertype. These use one of a few
+	 * different blocks to denote where the javadoc came from.
+	 */
+	private static final String[] COPIED_FROM = {
+		"<span class=\"description-from-type-label\">", // Java 18+
+		"<span class=\"descfrm-type-label\">", // Java 15 to 17
+		"<span class=\"descfrmTypeLabel\">" // Java 14-
+	};
+
 	/** How many characters of a description to show, at most. */
 	private static final int MAX_LENGTH = 800;
 
@@ -176,6 +186,13 @@ public class Javadoc {
 		for (final String end : new String[] { "</section>", "</li>" }) {
 			final int e = page.indexOf(end, from);
 			if (e >= 0 && e < start) return null;
+		}
+		for (final String label : COPIED_FROM) {
+			if (page.startsWith(label, start + open.length())) {
+				// This block is denoting the method came from a supertype
+				// - the next block is what we want
+				return blockWithin(page, start + open.length());
+			}
 		}
 		// NB: Blocks may hold divs of their own.
 		int depth = 1;

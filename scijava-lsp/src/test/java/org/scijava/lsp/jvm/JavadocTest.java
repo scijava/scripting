@@ -179,6 +179,42 @@ public class JavadocTest {
 	}
 
 	@Test
+	public void testMemberInheritedDescription() {
+		// NB: A description inherited from a supertype's method follows a block
+		// naming that supertype, e.g. ArrayList.forEach's, from Iterable.
+		final String forEach = "forEach(java.util.function.Consumer)";
+		final String description = "Performs the given action for each element.";
+		final String label = "Description copied from interface:&nbsp;<code>" +
+			"<a href=\"Iterable.html\">Iterable</a></code>";
+		final String block = "<div class=\"block\">" + description + "</div>";
+
+		final String javadoc18 = "<section class=\"detail\" id=\"" + forEach +
+			"\"><h3>forEach</h3>" +
+			"<div class=\"block\"><span class=\"description-from-type-label\">" +
+			label + "</span></div>" + block + "</section>";
+		// NB: Same layout, but another label.
+		final String javadoc15 = javadoc18.replace("description-from-type-label",
+			"descfrm-type-label");
+		// NB: Those before differ only in the anchor.
+		final String list = "<ul class=\"blockList\"><li class=\"blockList\">" +
+			"<h4>forEach</h4>" +
+			"<div class=\"block\"><span class=\"descfrmTypeLabel\">" + label +
+			"</span></div>" + block + "</li></ul>";
+		final String javadoc9 = "<a id=\"" + forEach + "\"><!-- --></a>" + list;
+		final String javadoc8 = "<a name=\"forEach-java.util.function.Consumer-\">" +
+			"<!-- --></a>" + list;
+
+		assertEquals(description, Javadoc.memberDescription(javadoc8, forEach,
+			"ArrayList"), "javadoc 8");
+		assertEquals(description, Javadoc.memberDescription(javadoc9, forEach,
+			"ArrayList"), "javadoc 9 to 14");
+		assertEquals(description, Javadoc.memberDescription(javadoc18, forEach,
+			"ArrayList"), "javadoc 18+");
+		assertEquals(description, Javadoc.memberDescription(javadoc15, forEach,
+			"ArrayList"), "javadoc 15 to 17");
+	}
+
+	@Test
 	public void testMemberVarargs() {
 		// NB: Either way it is written, in either layout.
 		for (final String of : new String[] { "of(java.lang.Object[])",
