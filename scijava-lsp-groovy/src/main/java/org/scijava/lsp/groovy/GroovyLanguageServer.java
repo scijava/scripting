@@ -29,6 +29,10 @@
 
 package org.scijava.lsp.groovy;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -52,31 +56,41 @@ import groovy.lang.MetaMethod;
 import groovyjarjarantlr4.v4.runtime.Vocabulary;
 
 import org.apache.groovy.parser.antlr4.GroovyLexer;
+import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
+import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
+import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
+import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.control.ResolveVisitor;
+import org.codehaus.groovy.transform.stc.ExtensionMethodNode;
+import org.codehaus.groovy.transform.stc.StaticTypesMarker;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionList;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
+import org.eclipse.lsp4j.Hover;
+import org.eclipse.lsp4j.MarkupContent;
+import org.eclipse.lsp4j.MarkupKind;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureInformation;
-import org.eclipse.lsp4j.TextEdit;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.lsp.CompletionItems;
 import org.scijava.lsp.Environment;
 import org.scijava.lsp.Positions;
 import org.scijava.lsp.jvm.AbstractInProcessLanguageServer;
+import org.scijava.lsp.jvm.Javadoc;
 import org.scijava.util.Types;
 
 /**
@@ -260,7 +274,283 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		return found;
 	}
 
+	/** Gets what is known about the code at an offset, or null. */
+	@Override
+	protected Hover hover(final Document doc, final int caret) {
+		final String text = doc.text();
+		final Position position = Positions.position(doc.text(), caret);
+		final TypedAST ast = TypedAST.of(text, loader());
+		ASTNode node = ast.caretNode(position);
+
+		if (node instanceof VariableExpression) {
+			final VariableExpression v = (VariableExpression) node;
+			final ClassNode type = TypedAST.typeOf(v);
+			if (type == null) {
+				return null;
+			}
+			return new Hover(
+					markup(type.toString(false) + " " + v.getName()),
+					TypedAST.range(v)
+			);
+		}
+		if (node instanceof ClassExpression) {
+			return new Hover(
+					classMarkup(ast, TypedAST.typeOf((ClassExpression) node)),
+					TypedAST.range(node)
+			);
+		}
+		if (node instanceof ClassNode) {
+			// NB: A type as written refers to the class (e.g. its modifiers).
+			ClassNode type = ((ClassNode) node).redirect();
+			// NB: An array, by the class of its elements.
+			while (type.isArray()) type = type.getComponentType().redirect();
+			return new Hover(
+					classMarkup(ast, type),
+					TypedAST.range(node)
+			);
+		}
+		if (node instanceof MethodCallExpression) {
+			final MethodCallExpression call = (MethodCallExpression) node;
+			return callHover(ast, call, TypedAST.range(call.getMethod()));
+		}
+		if (node instanceof StaticMethodCallExpression) {
+			final StaticMethodCallExpression call =
+				(StaticMethodCallExpression) node;
+			return callHover(ast, call, TypedAST.nameRange(call));
+		}
+		if (node instanceof PropertyExpression) {
+			final PropertyExpression e = (PropertyExpression) node;
+			final ClassNode type = TypedAST.typeOf(e);
+			if (type == null) return null;
+			final ClassNode owner = TypedAST.typeOf(e.getObjectExpression());
+			final String of = owner == null ? "" : owner.redirect().getName() + ".";
+			final String declaration = type.toString(false) + " " + of + e
+				.getPropertyAsString();
+			return new Hover(propertyMarkup(ast, e, owner, declaration), TypedAST
+				.range(e.getProperty()));
+		}
+		if (node instanceof ConstructorCallExpression) {
+			final ConstructorCallExpression call = (ConstructorCallExpression) node;
+			// NB: "new" and the class's name, e.g. "new Square".
+			return callHover(ast, call, new Range(TypedAST.newRange(call)
+				.getStart(), TypedAST.range(call.getType()).getEnd()));
+		}
+		if (node instanceof Parameter) {
+			final Parameter p = (Parameter) node;
+			final Object inferred = p.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE);
+			// NB: Inferred to be just Object, an untyped parameter says nothing.
+			final boolean known = inferred instanceof ClassNode && !"java.lang.Object"
+					.equals(((ClassNode) inferred).getName());
+			final ClassNode type = known ? (ClassNode) inferred : p.isDynamicTyped()
+					? null : p.getOriginType();
+			if (type == null) return null;
+			return new Hover(markup(type.toString(false) + " " + p.getName()),
+					TypedAST.range(p));
+		}
+		if (node instanceof MethodNode) {
+			// NB: A declaration's name, e.g. "area" of "def area(int w, h) {".
+			final MethodNode m = (MethodNode) node;
+			return new Hover(markup(signature(ast, m)), ast.nameRange(m));
+		}
+		return null;
+	}
+
 	// -- Helper methods --
+
+	private static MarkupContent propertyMarkup(final TypedAST ast,
+		final PropertyExpression e, final ClassNode owner,
+		final String declaration)
+	{
+		final Class<?> c = ast.toClass(owner);
+		final String name = e.getPropertyAsString();
+		if (c == null || name == null || name.isEmpty())
+			return markup(declaration);
+		// NB: Maps use the dot operator - what follows is not a property
+		if (Map.class.isAssignableFrom(c))
+			return markup(declaration);
+
+		final boolean staticOnly = e.getObjectExpression() instanceof ClassExpression;
+
+		// Check getters, which groovy prefers over a public field. See
+		// https://docs.groovy-lang.org/docs/groovy-4.0.28/html/documentation/core-operators.html#_direct_field_access_operator
+		final String cap = Character.toUpperCase(name.charAt(0)) + name.substring(
+			1);
+		for (final String getter : new String[] { "get" + cap, "is" + cap }) {
+			try {
+				final Method m = c.getMethod(getter);
+				if (staticOnly && !Modifier.isStatic(m.getModifiers())) continue;
+				if (getter.startsWith("is") && m.getReturnType() != boolean.class)
+					continue;
+				final Class<?> declaring = m.getDeclaringClass();
+				return markup(declaration, Javadoc.ofMember(declaring, getter +
+					"()"), declaring);
+			}
+			catch (final NoSuchMethodException exc) {
+				// NB: Try the next.
+			}
+		}
+		// Check for a public field
+		try {
+			final Field f = c.getField(name);
+			if (!staticOnly || Modifier.isStatic(f.getModifiers())) {
+				final Class<?> declaring = f.getDeclaringClass();
+				return markup(declaration, Javadoc.ofMember(declaring, name),
+					declaring);
+			}
+		}
+		catch (final NoSuchFieldException exc) {
+			// NB: Neither a getter nor a field: no docs.
+		}
+		return markup(declaration);
+	}
+
+	/**
+	 * Describes the method a call calls, as the type checker resolved it; or
+	 * null if it did not (e.g. a call on an untyped binding).
+	 */
+	private static Hover callHover(final TypedAST ast, final Expression call,
+		final Range range)
+	{
+		final Object target = call.getNodeMetaData(
+			StaticTypesMarker.DIRECT_METHOD_CALL_TARGET);
+		if (!(target instanceof MethodNode)) return null;
+		final MethodNode m = (MethodNode) target;
+		// NB: Not a GDK method's: the page of the type it extends lacks it.
+		final Class<?> owner = m instanceof ExtensionMethodNode ||
+			m.getDeclaringClass() == null ? null : ast.toClass(m.getDeclaringClass());
+		final String docs = owner == null ? null : Javadoc.ofMember(owner, anchor(
+			ast, m));
+		return new Hover(markup(signature(ast, m), docs, owner), range);
+	}
+
+	/**
+	 * A method's or constructor's anchor in its class's javadoc: its name and
+	 * its parameters' erased types, e.g. {@code add(java.lang.Object)} or
+	 * {@code <init>(int)}; or null if a parameter's class is unknown.
+	 */
+	private static String anchor(final TypedAST ast, final MethodNode m) {
+		final List<String> types = new ArrayList<>();
+		for (final Parameter p : m.getParameters()) {
+			final Class<?> c = ast.toClass(p.getType());
+			if (c == null) return null;
+			// NB: As javadoc writes them, e.g. java.util.Map.Entry, int[].
+			types.add(c.getCanonicalName());
+		}
+		return m.getName() + "(" + String.join(",", types) + ")";
+	}
+
+	/**
+	 * A link to a class's javadoc, to end a hover's text; or nothing if it has
+	 * none known (e.g. a class the script declares).
+	 */
+	private static String javadocLink(final Class<?> c) {
+		final String url = c == null ? null : ClassIndex.javadocURL(c);
+		return url == null ? "" : "\n\n[Javadoc](" + url + ")";
+	}
+
+	/**
+	 * A method's or constructor's declaration, e.g.
+	 * {@code public int java.lang.String.length()} or
+	 * {@code public java.util.ArrayList(int)}; or, for a function the script
+	 * declares, as it does, e.g. {@code def area(int w, h)}.
+	 */
+	private static String signature(final TypedAST ast, final MethodNode m) {
+		final ClassNode owner = m.getDeclaringClass() == null ? null : m
+			.getDeclaringClass().redirect();
+		final boolean function = owner != null && ast.isScriptClass(owner);
+		// NB: Declared in the script, so its parameters' names are known.
+		final boolean declared = owner != null && owner.isPrimaryClassNode();
+		final boolean constructor = m instanceof ConstructorNode;
+		int flags = m.getModifiers() & (constructor ? Modifier
+			.constructorModifiers() : Modifier.methodModifiers());
+		// NB: Interfaces' methods are abstract unless default; Java does not say.
+		if (owner != null && owner.isInterface()) flags &= ~Modifier.ABSTRACT;
+		// NB: The script's functions are public; it does not say so.
+		if (function) flags &= ~Modifier.PUBLIC;
+		// NB: A GDK method is static, but called on an instance (unless it is a
+		// static extension, e.g. Thread.sleep(long, Closure)).
+		if (m instanceof ExtensionMethodNode && !((ExtensionMethodNode) m)
+			.isStaticExtension()) flags &= ~Modifier.STATIC;
+		final StringBuilder s = new StringBuilder(Modifier.toString(flags));
+		if (s.length() > 0) s.append(' ');
+		if (constructor) s.append(owner == null ? m.getName() : owner.getName());
+		else {
+			s.append(m.isDynamicReturnType() ? "def" : m.getReturnType().toString(
+				false)).append(' ');
+			if (!function && owner != null) s.append(owner.getName()).append('.');
+			s.append(m.getName());
+		}
+		s.append('(');
+		final List<String> params = new ArrayList<>();
+		for (final Parameter p : m.getParameters()) {
+			if (!declared) params.add(p.getType().toString(false));
+			else if (p.isDynamicTyped()) params.add(p.getName());
+			else params.add(p.getOriginType().toString(false) + " " + p.getName());
+		}
+		return s.append(String.join(", ", params)).append(')').toString();
+	}
+
+	/** Hover text of a declaration alone. */
+	private static MarkupContent markup(final String declaration) {
+		return markup(declaration, null, null);
+	}
+
+	/**
+	 * Hover text, as Markdown, laid out as language servers commonly do: the
+	 * declaration, as code; then, below a rule, its documentation; then a link
+	 * to its class's javadoc.
+	 *
+	 * @param declaration E.g. {@code public int java.lang.String.length()}.
+	 * @param docs Its documentation, as Markdown; or null if none.
+	 * @param c The class whose javadoc to link to; or null for no link.
+	 */
+	private static MarkupContent markup(final String declaration,
+		final String docs, final Class<?> c)
+	{
+		final StringBuilder s = new StringBuilder("```groovy\n").append(
+			declaration).append("\n```");
+		if (docs != null && !docs.isEmpty()) s.append("\n---\n").append(docs);
+		s.append(javadocLink(c));
+		return new MarkupContent(MarkupKind.MARKDOWN, s.toString());
+	}
+
+	private MarkupContent classMarkup(TypedAST ast, ClassNode type) {
+		final Class<?> cls = ast.toClass(type);
+		final StringBuilder s = new StringBuilder();
+		if (cls != null) {
+			String declaration = cls.toGenericString();
+			// NB: Interfaces are all abstract; Java does not say so, nor do we.
+			if (cls.isInterface()) {
+				declaration = declaration.replaceFirst("abstract ", "");
+			}
+			s.append(declaration);
+			final Type superClass = cls.getGenericSuperclass();
+			if (superClass != null && superClass != Object.class) {
+				s.append("\nextends ").append(superClass.getTypeName());
+			}
+			final Type[] superIfaces = cls.getGenericInterfaces();
+			if (superIfaces.length > 0) {
+				s.append("\n")
+						.append(cls.isInterface() ? "extends " : "implements ")
+						.append(
+								Arrays.stream(superIfaces)
+										.map(Type::getTypeName)
+										.collect(Collectors.joining(", ")
+										)
+						);
+			}
+		} else {
+			// Declared within the script
+			final String kind = type.isAnnotationDefinition() ? "@interface" : type
+					.isInterface() ? "interface" : type.isEnum() ? "enum" : "class";
+			int flags = type.getModifiers() & Modifier.classModifiers();
+			if (type.isInterface()) flags &= ~Modifier.ABSTRACT;
+			final String modifiers = Modifier.toString(flags);
+			s.append(modifiers.isEmpty() ? "" : modifiers + " ").append(kind).append(" ").append(type.getName());
+		}
+		return markup(s.toString(), cls == null ? null : Javadoc.ofClass(cls),
+			cls);
+	}
 
 	/** How well arguments fit an overload, best first. */
 	private enum Fit {
@@ -841,9 +1131,4 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 		return name == null ? "Object" : name;
 	}
 
-	/** An edit importing a class (for tests). */
-	static TextEdit importEdit(final Document doc, final String className) {
-		final int at = importOffset(doc.text(), className);
-		return at < 0 ? null : insert(doc, at, "import " + className + "\n");
-	}
 }

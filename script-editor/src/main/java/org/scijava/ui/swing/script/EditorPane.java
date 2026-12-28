@@ -872,7 +872,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 			final ScriptLanguage served = currentLanguage;
 			final LanguageServerLanguageSupport serverSupport =
 				new LanguageServerLanguageSupport(() -> newSession(served), log,
-					this::getFile);
+					this::getFile, url -> openLinkInBrowser(url.toString()));
 			serverSupport.setHoverEnabled(hoverEnabled);
 			serverSupport.setDiagnosticsEnabled(diagnosticsEnabled);
 			support = serverSupport;

@@ -484,6 +484,52 @@ public final class ClassIndex {
 		return matches;
 	}
 
+	/** The JDK versions whose javadoc the SciJava javadoc aggregator has. */
+	private static final int[] JDK_DOCS = { 11, 17, 21, 25 };
+
+	/**
+	 * Gets the URL of a class's page on the SciJava javadoc aggregator, built
+	 * from its name alone (without asking the network); or null if the
+	 * aggregator is not known to have it (e.g. for primitives, arrays, and
+	 * classes of unknown origin).
+	 * <p>
+	 * A JDK class's page is in the docs of the newest JDK the aggregator has
+	 * that is not newer than the one running, e.g.
+	 * {@code Java21/java.base/java/util/List.html}.
+	 * </p>
+	 */
+	public static String javadocURL(final Class<?> c) {
+		if (c.isPrimitive() || c.isArray()) return null;
+		final String name = c.getCanonicalName();
+		if (name == null) return null; // NB: Anonymous or local: no page.
+		final String pkg = c.getPackageName();
+		// NB: A nested class's page is named for it with its outer classes, e.g.
+		// java/util/Map.Entry.html.
+		final String path = (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/") +
+			(pkg.isEmpty() ? name : name.substring(pkg.length() + 1)) + ".html";
+		final Module module = c.getModule();
+		if (module.isNamed() && (module.getName().startsWith("java.") || module
+			.getName().startsWith("jdk.")))
+		{
+			return SCIJAVA_JAVADOC_URL + "Java" + jdkDocs() + "/" + module
+				.getName() + "/" + path;
+		}
+		final String docs = getDocPackage(name);
+		// NB: Not the JDK's, despite the name (e.g. on the class path).
+		if (docs == null || name.startsWith("java.")) return null;
+		return SCIJAVA_JAVADOC_URL + docs + "/" + path;
+	}
+
+	/** The JDK version of the aggregator's docs for the running JDK. */
+	private static int jdkDocs() {
+		final int running = Runtime.version().feature();
+		int docs = JDK_DOCS[0];
+		for (final int v : JDK_DOCS) {
+			if (v <= running) docs = v;
+		}
+		return docs;
+	}
+
 	/** Builds an HTML link to the SciJava javadoc for the given class. */
 	private static String getJavaDocLink(final Class<?> c) {
 		final String name = c.getCanonicalName();

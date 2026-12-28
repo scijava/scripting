@@ -33,12 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -47,20 +47,11 @@ import javax.script.ScriptContext;
 import javax.script.ScriptEngine;
 import javax.script.SimpleScriptContext;
 
-import org.eclipse.lsp4j.CompletionItem;
-import org.eclipse.lsp4j.Diagnostic;
-import org.eclipse.lsp4j.Position;
-import org.eclipse.lsp4j.SignatureHelp;
+import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.services.LanguageServer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.scijava.Context;
-import org.scijava.lsp.Environment;
-import org.scijava.lsp.LanguageServerPlugin;
-import org.scijava.lsp.LanguageServerService;
-import org.scijava.lsp.ScriptDialect;
-import org.scijava.lsp.ScriptSession;
+import org.scijava.lsp.*;
 import org.scijava.lsp.jvm.ClassIndex;
 import org.scijava.plugin.Plugin;
 import org.scijava.script.AbstractScriptLanguage;
@@ -143,6 +134,10 @@ public class GroovyLanguageServerTest {
 			.getLabel())).findFirst().orElse(null);
 		assertTrue(zed != null, String.valueOf(labels(items)));
 		assertEquals("java.lang.String zed", zed.getDetail());
+		// Likewise those assigned together.
+		assertTrue(complete("(y, z) = [1, 'abc']\nz.toU").contains("toUpperCase"));
+		assertTrue(items("(yak, zed) = [1, 'abc']\nx = ze").stream().anyMatch(
+			c -> "java.lang.String zed".equals(c.getDetail())));
 	}
 
 	@Test
@@ -594,7 +589,342 @@ public class GroovyLanguageServerTest {
 		assertNull(help("def foo(int a) {}\nclass C {\n  def bar() {\n    foo("));
 	}
 
+	@Test
+	public void testHoverVariable() {
+		final String text = "a = \"abc\"";
+		Hover hover = hover(text, new Position(0, 0));
+		assertEquals(new Range(new Position(0, 0), new Position(0, 1)), hover.getRange());
+		assertEquals("java.lang.String a", declaration(hover));
+	}
+
+	@Test
+	public void testHoverMultipleAssignment() {
+		final String text = "def (a, b) = [1, \"x\"]\na\nb\n";
+		// ...Test the hover of each variable...
+		assertEquals("int a", declaration(hover(text, new Position(0, 5))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(0, 8))));
+		// ...and the code after them.
+		assertEquals("int a", declaration(hover(text, new Position(1, 0))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(2,
+				0))));
+	}
+
+	@Test
+	public void testHoverMultipleAssignmentOfBindings() {
+		final String text = "(a, b) = [1, \"x\"]\na\nb\n";
+		assertEquals("int a", declaration(hover(text, new Position(0, 1))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(0,
+				4))));
+		assertEquals("int a", declaration(hover(text, new Position(1, 0))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(2,
+				0))));
+		// NB: Swapped, each takes the other's type.
+		final String swapped = "a = 1\nb = 'x'\n(a, b) = [b, a]\na\nb\n";
+		assertEquals("java.lang.String a", declaration(hover(swapped,
+			new Position(3, 0))));
+		assertEquals("int b", declaration(hover(swapped, new Position(4, 0))));
+		// Assert no hover information given on erroneous bindings
+		assertNull(hover("(a, b) = [1]\nb\n", new Position(1, 0)));
+		assertNull(hover("(a, b) = [*[1, 2], 'x']\nb\n", new Position(1, 0)));
+		assertNull(hover("l = [1, 2]\na = 'x'\n(a, b) = l\na\n", new Position(3,
+			0)));
+	}
+
+	@Test
+	public void testHoverClass() {
+		final String text = "import java.util.List\na=List.of(1, 2)";
+		final Hover hover = hover(text, new Position(1, 3)); // On top of "List"
+		assertEquals(new Range(new Position(1, 2), new Position(1, 6)), hover.getRange());
+		final List<String> expected = Arrays.asList(
+			"public interface java.util.List<E>\nextends java.util.Collection<E>", // Java 20-
+			"public interface java.util.List<E>\nextends java.util.SequencedCollection<E>" // Java 21+
+		);
+		final String actual = declaration(hover);
+		assertTrue(expected.stream().anyMatch(actual::equals));
+	}
+
+	@Test
+	public void testHoverClassDefinedInScript() {
+		final String text = "class C {}\nC c = new C()";
+		Hover hover = hover(text, new Position(1, 0)); // On top of "C" declaration
+		assertEquals(new Range(new Position(1, 0), new Position(1, 1)), hover.getRange());
+		assertEquals("public class C", declaration(hover));
+	}
+
+	@Test
+	public void testHoverMethod() {
+		final String text = "'abc'.toUpperCase()";
+		final Hover hover = hover(text, new Position(0, 8));
+		assertEquals(new Range(new Position(0, 6), new Position(0, 17)), hover
+			.getRange());
+		assertEquals("public java.lang.String java.lang.String.toUpperCase()",
+			declaration(hover));
+	}
+
+	@Test
+	public void testHoverMethodOfGroovy() {
+		// NB: A GDK method, on the type it extends.
+		final Hover hover = hover("[1, 2].each { }", new Position(0, 8));
+		assertEquals("public java.util.List<T> java.util.List.each(" +
+			"groovy.lang.Closure)", declaration(hover));
+	}
+
+	@Test
+	public void testHoverFunctionOfScript() {
+		final String text = "def area(int w, h) { w * h }\narea(1, 2)\n";
+		final Hover hover = hover(text, new Position(1, 1));
+		assertEquals(new Range(new Position(1, 0), new Position(1, 4)), hover
+			.getRange());
+		assertEquals("def area(int w, h)", declaration(hover));
+	}
+
+	@Test
+	public void testHoverStaticallyImportedMethod() {
+		final String text = "import static java.lang.Math.max\nmax(1, 2)\n";
+		final Hover hover = hover(text, new Position(1, 1));
+		assertEquals(new Range(new Position(1, 0), new Position(1, 3)), hover
+			.getRange());
+		assertEquals("public static int java.lang.Math.max(int, int)", declaration(hover));
+	}
+
+	@Test
+	public void testHoverMethodUnresolved() {
+		// NB: Neither the call's method, nor the blanks between its arguments.
+		assertNull(hover("x.foo()", new Position(0, 3)));
+		assertNull(hover("'abc'.split( ',' )", new Position(0, 12)));
+	}
+
+	@Test
+	public void testHoverProperty() {
+		final String text = "class Shape { String name }\ns = new Shape()\n" +
+			"println s.name\n";
+		final Hover hover = hover(text, new Position(2, 11));
+		assertEquals(new Range(new Position(2, 10), new Position(2, 14)), hover
+			.getRange());
+		assertEquals("java.lang.String Shape.name", declaration(hover));
+	}
+
+	@Test
+	public void testHoverPropertyOfGetter() {
+		final Hover hover = hover("'abc'.bytes", new Position(0, 7));
+		assertEquals("byte[] java.lang.String.bytes", declaration(hover));
+	}
+
+	@Test
+	public void testHoverStaticField() {
+		final Hover hover = hover("x = Math.PI", new Position(0, 9));
+		assertEquals("double java.lang.Math.PI", declaration(hover));
+	}
+
+	@Test
+	public void testHoverPropertyUnresolved() {
+		assertNull(hover("x.foo", new Position(0, 3)));
+	}
+
+	@Test
+	public void testHoverConstructor() {
+		final String text = "class Square { Square(int n) {} }\n" +
+			"s = new Square(4)\n";
+		final Hover hover = hover(text, new Position(1, 5)); // On "new"
+		assertEquals(new Range(new Position(1, 4), new Position(1, 14)), hover
+			.getRange());
+		assertEquals("public Square(int n)", declaration(hover));
+		// NB: On the class's name, the class.
+		assertEquals("public class Square", declaration(hover(text, new Position(1, 10))));
+	}
+
+	@Test
+	public void testHoverConstructorOfJava() {
+		final Hover hover = hover("x = new ArrayList(3)", new Position(0, 4));
+		assertEquals("public java.util.ArrayList(int)", declaration(hover));
+	}
+
+	@Test
+	public void testHoverParameter() {
+		final String text = "def area(int w, h) { w * h }";
+		final Hover hover = hover(text, new Position(0, 13)); // On "w"
+		assertEquals(new Range(new Position(0, 9), new Position(0, 14)), hover
+			.getRange());
+		assertEquals("int w", declaration(hover));
+		// NB: Untyped, so nothing to say.
+		assertNull(hover(text, new Position(0, 16)));
+	}
+
+	@Test
+	public void testHoverParameterOfClosure() {
+		// NB: Its type inferred from what the closure is given to.
+		final Hover hover = hover("['a'].each { x -> println x }",
+			new Position(0, 13));
+		assertEquals("java.lang.String x", declaration(hover));
+	}
+
+	@Test
+	public void testHoverVariableOfForLoop() {
+		final Hover hover = hover("for (String y in ['a']) {}",
+			new Position(0, 12));
+		assertEquals("java.lang.String y", declaration(hover));
+	}
+
+	@Test
+	public void testHoverFunctionDeclaration() {
+		final String text = "def area(int w, h) {\n  w * h\n}\n";
+		final Hover hover = hover(text, new Position(0, 5));
+		assertEquals(new Range(new Position(0, 4), new Position(0, 8)), hover
+			.getRange());
+		assertEquals("def area(int w, h)", declaration(hover));
+		// NB: Not anywhere in the method, e.g. its body's blanks.
+		assertNull(hover(text, new Position(1, 0)));
+	}
+
+	@Test
+	public void testHoverMethodDeclaration() {
+		final String text = "class Square {\n  String describe(int n) { 'x' }\n" +
+			"  Square(int n) {}\n}\n";
+		assertEquals("public java.lang.String Square.describe(int n)",
+			declaration(hover(text, new Position(1, 12))));
+		assertEquals("public Square(int n)", declaration(hover(text,
+			new Position(2, 3))));
+	}
+
+	@Test
+	public void testHoverTypes() {
+		final String string = "public final class java.lang.String";
+		// NB: A generic argument, within the type it is of.
+		assertStarts(string, "List<String> xs = []", 0, 6);
+		assertStarts("public interface java.util.List<E>", "List<String> xs = []",
+			0, 1);
+		assertStarts(string, "x = new ArrayList<String>()", 0, 19);
+		assertStarts(string, "def greet(String name) {}", 0, 11);
+		assertStarts(string, "String greet() { 'hi' }", 0, 2);
+		assertStarts(string, "for (String y in ['a']) {}", 0, 6);
+		assertStarts(string, "class Shape { String name }", 0, 15);
+		assertStarts(string, "String[] xs = []", 0, 2);
+		assertStarts("public abstract class java.lang.Number", "x = (Number) 1", 0,
+			6);
+		assertStarts("public final class java.lang.Long", "x = 2 as Long", 0, 10);
+		assertStarts("public class java.io.IOException",
+			"try {} catch (IOException e) {}", 0, 16);
+		final String supers = "class Shape {}\ninterface Named {}\n" +
+			"class Square extends Shape implements Named {}\n";
+		assertStarts("public class Shape", supers, 2, 22);
+		assertStarts("public interface Named", supers, 2, 40);
+	}
+
+	@Test
+	public void testHoverJavadoc() {
+		// NB: Javadoc can only be added when we can reach javadoc.scijava.org
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		final String value = hover("x = ArrayList", new Position(0, 4))
+			.getContents().getRight().getValue();
+		assertTrue(value.contains("\n---\nResizable-array implementation"), value);
+	}
+
+	@Test
+	public void testHoverMethodJavadoc() {
+		// NB: The docs come from javadoc.scijava.org, so need it reachable.
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		// Methods, by their parameters' erased types (e.g. E as Object)...
+		assertDocs("Appends the specified element", hover(
+			"x = new ArrayList<String>()\nx.add('y')", new Position(1, 3)));
+		// ...varargs included...
+		assertDocs("Returns a formatted string", hover("String.format('%s', 1)",
+			new Position(0, 9)));
+		// ...and constructors.
+		assertDocs("Constructs an empty list with the specified initial capacity",
+			hover("x = new ArrayList(3)", new Position(0, 4)));
+	}
+
+	@Test
+	public void testHoverPropertyJavadoc() {
+		// NB: The docs come from javadoc.scijava.org, so need it reachable.
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		// Fields, by their name...
+		assertDocs("The `double` value that is closer than any other to", hover(
+			"x = Math.PI", new Position(0, 9)));
+		// ...and properties, by their getter.
+		assertDocs("Encodes this `String` into a sequence of bytes", hover(
+			"'abc'.bytes", new Position(0, 7)));
+	}
+
+	@Test
+	public void testHoverPropertyJavadocLink() {
+		assertJavadocLink(Math.class, hover("x = Math.PI", new Position(0, 9)));
+		assertJavadocLink(String.class, hover("'abc'.bytes", new Position(0,
+			7)));
+		// NB: Inherited, so on the page of the class declaring it.
+		assertJavadocLink(Object.class, hover("x = new ArrayList()\nx.class",
+			new Position(1, 3)));
+		// NB: A map's key, not isEmpty(); and a property the script declares.
+		assertFalse(hover("Map<String, Integer> m = [:]\nm.empty", new Position(
+			1, 3)).getContents().getRight().getValue().contains("Javadoc"));
+		assertFalse(hover("class Shape { String name }\nnew Shape().name",
+			new Position(1, 13)).getContents().getRight().getValue().contains(
+				"Javadoc"));
+	}
+
+	@Test
+	public void testHoverJavadocLink() {
+		final String value = hover("x = ArrayList", new Position(0, 4))
+			.getContents().getRight().getValue();
+		assertTrue(value.endsWith("\n\n[Javadoc](" + ClassIndex.javadocURL(
+			java.util.ArrayList.class) + ")"), value);
+		// NB: Nor for a GDK method, nor a class the script declares.
+		assertFalse(hover("[1, 2].each { }", new Position(0, 8)).getContents()
+			.getRight().getValue().contains("Javadoc"));
+		assertFalse(hover("class C {}\nC c = null", new Position(1, 0))
+			.getContents().getRight().getValue().contains("Javadoc"));
+	}
+
+	@Test
+	public void testHoverAbstractClass() {
+		final String text = "x = AbstractList";
+		final Hover hover = hover(text, new Position(0, 4));
+		assertEquals("public abstract class java.util.AbstractList<E>\n" +
+			"extends java.util.AbstractCollection<E>\n" +
+			"implements java.util.List<E>", declaration(hover));
+	}
+
+	@Test
+	public void testHoverInterfaceDefinedInScript() {
+		final String text = "interface Shape {}\nShape s = null";
+		final Hover hover = hover(text, new Position(1, 0));
+		assertEquals("public interface Shape", declaration(hover));
+	}
+
 	// -- Helper methods --
+
+	/** Asserts the hover at a position of the code starts as expected. */
+	private static void assertStarts(final String expected, final String code,
+		final int line, final int character)
+	{
+		final Hover hover = hover(code, new Position(line, character));
+		assertTrue(hover != null && declaration(hover).startsWith(expected), () ->
+			code + " @" + line + ":" + character + ": " + (hover == null ? null
+				: declaration(hover)));
+	}
+
+	/** Asserts a hover's documentation starts as expected. */
+	private static void assertDocs(final String expected, final Hover hover) {
+		final String value = hover.getContents().getRight().getValue();
+		assertTrue(value.contains("\n---\n" + expected), value);
+	}
+
+	private static void assertJavadocLink(final Class<?> expected,
+		final Hover hover)
+	{
+		final String value = hover.getContents().getRight().getValue();
+		assertTrue(value.endsWith("\n\n[Javadoc](" + ClassIndex.javadocURL(
+			expected) + ")"), value);
+	}
+
+	/** A hover's text before any javadoc link that follows it. */
+	private static String declaration(final Hover hover) {
+		final String value = hover.getContents().getRight().getValue();
+		final String open = "```groovy\n";
+		assertTrue(value.startsWith(open), value);
+		return value.substring(open.length(), value.indexOf("\n```", open
+			.length()));
+	}
 
 	/** A session about plain Groovy, with a server of its own. */
 	private static ScriptSession session(final Environment env) {
@@ -651,6 +981,16 @@ public class GroovyLanguageServerTest {
 		}
 	}
 
+	private static Hover hover(final String code, final Position caret) {
+		try (ScriptSession session = session(new Environment())) {
+			return session.hover(code, Positions.offset(code, caret)).get(30,
+					TimeUnit.SECONDS);
+		}
+		catch (final Exception exc) {
+			throw new RuntimeException(exc);
+		}
+	}
+
 	/** Each signature's first parameter type, in order. */
 	private static String describe(final SignatureHelp help) {
 		return help.getSignatures().stream().map(s -> {
@@ -701,6 +1041,16 @@ public class GroovyLanguageServerTest {
 	private static List<String> labels(final List<CompletionItem> items) {
 		return items.stream().map(CompletionItem::getLabel).collect(Collectors
 			.toList());
+	}
+
+	private static boolean canReachJavadoc() {
+		try (Socket s = new Socket()) {
+			s.connect(new InetSocketAddress("javadoc.scijava.org", 443), 2000);
+			return true;
+		}
+		catch (final IOException exc) {
+			return false;
+		}
 	}
 
 	@Plugin(type = ScriptDialect.class)

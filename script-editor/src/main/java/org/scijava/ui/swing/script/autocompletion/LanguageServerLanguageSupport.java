@@ -30,10 +30,12 @@
 package org.scijava.ui.swing.script.autocompletion;
 
 import java.io.File;
+import java.net.URL;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.swing.event.DocumentEvent;
@@ -73,6 +75,7 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 	private final Supplier<ScriptSession> sessions;
 	private final Logger log;
 	private final Supplier<File> file;
+	private final Consumer<URL> links;
 	private boolean hoverEnabled = true;
 	private boolean diagnosticsEnabled = true;
 
@@ -89,13 +92,16 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 	 * @param log Where to report problems, or null.
 	 * @param file Supplies the file of the script being edited (or null if
 	 *          unsaved).
+	 * @param links Opens the links clicked in hovers (e.g. in a browser), or
+	 *          null to open none.
 	 */
 	public LanguageServerLanguageSupport(final Supplier<ScriptSession> sessions,
-		final Logger log, final Supplier<File> file)
+		final Logger log, final Supplier<File> file, final Consumer<URL> links)
 	{
 		this.sessions = sessions;
 		this.log = log;
 		this.file = file;
+		this.links = links;
 		setAutoCompleteEnabled(true);
 		setParameterAssistanceEnabled(true);
 		setDescWindowVisibility(DescWindowVisibility.ALWAYS);
@@ -135,7 +141,8 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		// Documentation on hover, problems as squiggles, signatures as typed.
 		final Installed extras = new Installed(session);
 		if (hoverEnabled) {
-			final HoverToolTipSupplier hover = new HoverToolTipSupplier(session, log);
+			final HoverToolTipSupplier hover = new HoverToolTipSupplier(session, log,
+				links);
 			textArea.setToolTipSupplier(hover);
 		}
 		if (diagnosticsEnabled) {
@@ -194,6 +201,7 @@ public class LanguageServerLanguageSupport extends AbstractLanguageSupport {
 		if (extras == null) return;
 		textArea.getDocument().removeDocumentListener(extras.listener);
 		if (textArea.getToolTipSupplier() instanceof HoverToolTipSupplier) {
+			((HoverToolTipSupplier) textArea.getToolTipSupplier()).dispose();
 			textArea.setToolTipSupplier(null);
 		}
 		if (extras.parser != null) textArea.removeParser(extras.parser);
