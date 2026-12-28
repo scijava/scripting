@@ -594,6 +594,18 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverMultipleAssignment() {
+		final String text = "def (a, b) = [1, \"x\"]\na\nb\n";
+		// ...Test the hover of each variable...
+		assertEquals("int a", declaration(hover(text, new Position(0, 5))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(0, 8))));
+		// ...and the code after them.
+		assertEquals("int a", declaration(hover(text, new Position(1, 0))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(2,
+				0))));
+	}
+
+	@Test
 	public void testHoverClass() {
 		final String text = "import java.util.List\na=List.of(1, 2)";
 		final Hover hover = hover(text, new Position(1, 3)); // On top of "List"

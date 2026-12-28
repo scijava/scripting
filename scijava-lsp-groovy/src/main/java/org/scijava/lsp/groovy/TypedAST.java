@@ -1227,8 +1227,19 @@ final class TypedAST {
 
 		@Override
 		public void visitDeclarationExpression(final DeclarationExpression e) {
-			consider(e.getVariableExpression().getOriginType());
+			if (!e.isMultipleAssignmentDeclaration()) {
+				consider(e.getVariableExpression().getOriginType());
+				super.visitDeclarationExpression(e);
+				return;
+			}
 			super.visitDeclarationExpression(e);
+			// NB: e.g. "def (int a, String b) = [1, 'x']". Here, a variable's range
+			// includes its type, so consider the types after the variables.
+			for (final Expression v : e.getTupleExpression().getExpressions()) {
+				if (v instanceof VariableExpression) {
+					consider(((VariableExpression) v).getOriginType());
+				}
+			}
 		}
 
 		@Override
