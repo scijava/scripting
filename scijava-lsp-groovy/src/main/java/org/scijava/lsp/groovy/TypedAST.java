@@ -69,8 +69,10 @@ import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.DeclarationExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.GStringExpression;
+import org.codehaus.groovy.ast.expr.ListExpression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
+import org.codehaus.groovy.ast.expr.SpreadExpression;
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression;
 import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
@@ -327,16 +329,16 @@ final class TypedAST {
 				super.visitBinaryExpression(e);
 				assigning.removeAll(to);
 
-				// When one binding is assigned, remember the value's type as its type
-				// (unless just Object, which says nothing). In "(a, b) = [1, 2]", the
-				// type is unknown: the value is a List, but neither a nor b is.
-				final Optional<ClassNode> type = isBindingAssignment(e) ? Optional
-					.ofNullable(getType(e.getRightExpression())).filter(
-						t -> !"java.lang.Object".equals(t.getName()))
-					: Optional.empty();
-				// Record the bindings as assigned only after checking the assignment,
-				// so the "b" read in "b = b + 1" (not yet assigned) is still an error.
-				for (final VariableExpression v : to) assigned.put(v.getName(), type);
+				// Remember the type of each binding's value as its type (unless just
+				// Object, which says nothing). Record the bindings as assigned only
+				// after checking the assignment, so the "b" read in "b = b + 1" (not
+				// yet assigned) is still an error.
+				for (final VariableExpression v : to) {
+					final Expression value = valueAssigned(e, v);
+					assigned.put(v.getName(), Optional.ofNullable(value == null ? null
+						: getType(value)).filter(t -> !"java.lang.Object".equals(t
+							.getName())));
+				}
 			}
 
 			@Override
@@ -463,12 +465,27 @@ final class TypedAST {
 		return out;
 	}
 
-	/** True iff the expression assigns a script binding, e.g. {@code z = 1}. */
-	private static boolean isBindingAssignment(final BinaryExpression e) {
-		return e.getOperation().getType() == org.codehaus.groovy.syntax.Types.ASSIGN &&
-			e.getLeftExpression() instanceof VariableExpression &&
-			((VariableExpression) e.getLeftExpression())
-				.getAccessedVariable() instanceof DynamicVariable;
+	/**
+	 * The value an assignment gives one of its variables: e.g. {@code 2} for
+	 * {@code b} of {@code (a, b) = [1, 2]}; or null if that is not known from
+	 * the source (e.g. of {@code (a, b) = list}).
+	 */
+	private static Expression valueAssigned(final BinaryExpression e,
+		final VariableExpression v)
+	{
+		final Expression left = e.getLeftExpression();
+		final Expression right = e.getRightExpression();
+		if (left == v) return right;
+		if (!(left instanceof TupleExpression) ||
+			!(right instanceof ListExpression)) return null;
+		final List<Expression> values = ((ListExpression) right).getExpressions();
+		final int index = ((TupleExpression) left).getExpressions().indexOf(v);
+		if (index < 0 || index >= values.size()) return null;
+		// NB: A spread, e.g. [*x, 1], is any number of values.
+		for (final Expression value : values.subList(0, index + 1)) {
+			if (value instanceof SpreadExpression) return null;
+		}
+		return values.get(index);
 	}
 
 	/** A problem the compiler found in the source. */
@@ -697,12 +714,11 @@ final class TypedAST {
 
 			@Override
 			public void visitBinaryExpression(final BinaryExpression e) {
-				// NB: A binding assigned, e.g. z = "abc".
-				if (isBindingAssignment(e)) {
-					final String name = ((VariableExpression) e.getLeftExpression())
-						.getName();
-					vars.remove(name);
-					vars.put(name, typeOf(e.getRightExpression()));
+				// NB: Bindings assigned, e.g. z = "abc".
+				for (final VariableExpression v : bindingsAssigned(e)) {
+					if (CARET.equals(v.getName())) continue;
+					vars.remove(v.getName());
+					vars.put(v.getName(), typeOf(valueAssigned(e, v)));
 				}
 				super.visitBinaryExpression(e);
 			}

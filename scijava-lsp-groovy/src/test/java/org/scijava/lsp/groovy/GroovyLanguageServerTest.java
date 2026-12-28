@@ -134,6 +134,10 @@ public class GroovyLanguageServerTest {
 			.getLabel())).findFirst().orElse(null);
 		assertTrue(zed != null, String.valueOf(labels(items)));
 		assertEquals("java.lang.String zed", zed.getDetail());
+		// Likewise those assigned together.
+		assertTrue(complete("(y, z) = [1, 'abc']\nz.toU").contains("toUpperCase"));
+		assertTrue(items("(yak, zed) = [1, 'abc']\nx = ze").stream().anyMatch(
+			c -> "java.lang.String zed".equals(c.getDetail())));
 	}
 
 	@Test
@@ -603,6 +607,27 @@ public class GroovyLanguageServerTest {
 		assertEquals("int a", declaration(hover(text, new Position(1, 0))));
 		assertEquals("java.lang.String b", declaration(hover(text, new Position(2,
 				0))));
+	}
+
+	@Test
+	public void testHoverMultipleAssignmentOfBindings() {
+		final String text = "(a, b) = [1, \"x\"]\na\nb\n";
+		assertEquals("int a", declaration(hover(text, new Position(0, 1))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(0,
+				4))));
+		assertEquals("int a", declaration(hover(text, new Position(1, 0))));
+		assertEquals("java.lang.String b", declaration(hover(text, new Position(2,
+				0))));
+		// NB: Swapped, each takes the other's type.
+		final String swapped = "a = 1\nb = 'x'\n(a, b) = [b, a]\na\nb\n";
+		assertEquals("java.lang.String a", declaration(hover(swapped,
+			new Position(3, 0))));
+		assertEquals("int b", declaration(hover(swapped, new Position(4, 0))));
+		// Assert no hover information given on erroneous bindings
+		assertNull(hover("(a, b) = [1]\nb\n", new Position(1, 0)));
+		assertNull(hover("(a, b) = [*[1, 2], 'x']\nb\n", new Position(1, 0)));
+		assertNull(hover("l = [1, 2]\na = 'x'\n(a, b) = l\na\n", new Position(3,
+			0)));
 	}
 
 	@Test
