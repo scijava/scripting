@@ -798,6 +798,34 @@ public class GroovyLanguageServerTest {
 	}
 
 	@Test
+	public void testHoverPropertyJavadoc() {
+		// NB: The docs come from javadoc.scijava.org, so need it reachable.
+		assumeTrue(canReachJavadoc(), "javadoc.scijava.org is unreachable");
+		// Fields, by their name...
+		assertDocs("The `double` value that is closer than any other to", hover(
+			"x = Math.PI", new Position(0, 9)));
+		// ...and properties, by their getter.
+		assertDocs("Encodes this `String` into a sequence of bytes", hover(
+			"'abc'.bytes", new Position(0, 7)));
+	}
+
+	@Test
+	public void testHoverPropertyJavadocLink() {
+		assertJavadocLink(Math.class, hover("x = Math.PI", new Position(0, 9)));
+		assertJavadocLink(String.class, hover("'abc'.bytes", new Position(0,
+			7)));
+		// NB: Inherited, so on the page of the class declaring it.
+		assertJavadocLink(Object.class, hover("x = new ArrayList()\nx.class",
+			new Position(1, 3)));
+		// NB: A map's key, not isEmpty(); and a property the script declares.
+		assertFalse(hover("Map<String, Integer> m = [:]\nm.empty", new Position(
+			1, 3)).getContents().getRight().getValue().contains("Javadoc"));
+		assertFalse(hover("class Shape { String name }\nnew Shape().name",
+			new Position(1, 13)).getContents().getRight().getValue().contains(
+				"Javadoc"));
+	}
+
+	@Test
 	public void testHoverJavadocLink() {
 		final String value = hover("x = ArrayList", new Position(0, 4))
 			.getContents().getRight().getValue();
@@ -842,6 +870,14 @@ public class GroovyLanguageServerTest {
 	private static void assertDocs(final String expected, final Hover hover) {
 		final String value = hover.getContents().getRight().getValue();
 		assertTrue(value.contains("\n---\n" + expected), value);
+	}
+
+	private static void assertJavadocLink(final Class<?> expected,
+		final Hover hover)
+	{
+		final String value = hover.getContents().getRight().getValue();
+		assertTrue(value.endsWith("\n\n[Javadoc](" + ClassIndex.javadocURL(
+			expected) + ")"), value);
 	}
 
 	/** A hover's text before any javadoc link that follows it. */

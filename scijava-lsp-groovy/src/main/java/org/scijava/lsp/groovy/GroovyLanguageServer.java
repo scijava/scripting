@@ -29,6 +29,8 @@
 
 package org.scijava.lsp.groovy;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
@@ -322,8 +324,10 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 			if (type == null) return null;
 			final ClassNode owner = TypedAST.typeOf(e.getObjectExpression());
 			final String of = owner == null ? "" : owner.redirect().getName() + ".";
-			return new Hover(markup(type.toString(false) + " " + of + e
-					.getPropertyAsString()), TypedAST.range(e.getProperty()));
+			final String declaration = type.toString(false) + " " + of + e
+				.getPropertyAsString();
+			return new Hover(propertyMarkup(ast, e, owner, declaration), TypedAST
+				.range(e.getProperty()));
 		}
 		if (node instanceof ConstructorCallExpression) {
 			final ConstructorCallExpression call = (ConstructorCallExpression) node;
@@ -352,6 +356,53 @@ public class GroovyLanguageServer extends AbstractInProcessLanguageServer {
 	}
 
 	// -- Helper methods --
+
+	private static MarkupContent propertyMarkup(final TypedAST ast,
+		final PropertyExpression e, final ClassNode owner,
+		final String declaration)
+	{
+		final Class<?> c = ast.toClass(owner);
+		final String name = e.getPropertyAsString();
+		if (c == null || name == null || name.isEmpty())
+			return markup(declaration);
+		// NB: Maps use the dot operator - what follows is not a property
+		if (Map.class.isAssignableFrom(c))
+			return markup(declaration);
+
+		final boolean staticOnly = e.getObjectExpression() instanceof ClassExpression;
+
+		// Check getters, which groovy prefers over a public field. See
+		// https://docs.groovy-lang.org/docs/groovy-4.0.28/html/documentation/core-operators.html#_direct_field_access_operator
+		final String cap = Character.toUpperCase(name.charAt(0)) + name.substring(
+			1);
+		for (final String getter : new String[] { "get" + cap, "is" + cap }) {
+			try {
+				final Method m = c.getMethod(getter);
+				if (staticOnly && !Modifier.isStatic(m.getModifiers())) continue;
+				if (getter.startsWith("is") && m.getReturnType() != boolean.class)
+					continue;
+				final Class<?> declaring = m.getDeclaringClass();
+				return markup(declaration, Javadoc.ofMember(declaring, getter +
+					"()"), declaring);
+			}
+			catch (final NoSuchMethodException exc) {
+				// NB: Try the next.
+			}
+		}
+		// Check for a public field
+		try {
+			final Field f = c.getField(name);
+			if (!staticOnly || Modifier.isStatic(f.getModifiers())) {
+				final Class<?> declaring = f.getDeclaringClass();
+				return markup(declaration, Javadoc.ofMember(declaring, name),
+					declaring);
+			}
+		}
+		catch (final NoSuchFieldException exc) {
+			// NB: Neither a getter nor a field: no docs.
+		}
+		return markup(declaration);
+	}
 
 	/**
 	 * Describes the method a call calls, as the type checker resolved it; or
