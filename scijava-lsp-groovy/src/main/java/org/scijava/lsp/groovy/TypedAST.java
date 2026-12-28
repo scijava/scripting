@@ -1048,7 +1048,7 @@ final class TypedAST {
 	}
 
 	/** Gets the node of the caret marker. */
-	public ASTNode caretNode(final Position position) {
+	ASTNode caretNode(final Position position) {
 		final NodeFinder finder = new NodeFinder(position);
 		visit(finder);
 		return finder.found;
@@ -1106,7 +1106,7 @@ final class TypedAST {
 		private ASTNode found;
 		private final Position pos;
 
-		public NodeFinder(Position pos) {
+		private NodeFinder(final Position pos) {
 			this.found = null;
 			this.pos = pos;
 		}
