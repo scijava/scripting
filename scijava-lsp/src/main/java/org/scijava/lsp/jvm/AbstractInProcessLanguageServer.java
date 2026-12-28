@@ -401,8 +401,10 @@ public abstract class AbstractInProcessLanguageServer implements LanguageServer,
 	public CompletableFuture<Hover> hover(final HoverParams params) {
 		final Document doc = docs.get(params.getTextDocument().getUri());
 		if (doc == null) return CompletableFuture.completedFuture(null);
-		final int offset = Positions.offset(doc.text, params.getPosition());
-		return CompletableFuture.supplyAsync(() -> hover(doc, offset));
+		final Document snapshot = new Document(doc.uri, doc.text, doc.version);
+		return CompletableFuture.supplyAsync(() ->
+				hover(snapshot, Positions.offset(snapshot.text, params.getPosition()))
+		);
 	}
 
 	// -- WorkspaceService --
