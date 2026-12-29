@@ -288,7 +288,6 @@ public class TextEditor extends JFrame implements ActionListener,
 	private JButton statusPos, statusLang, statusSupport;
 	private JToggleButton statusSide, statusBelow, statusRight, statusRepl, statusVimToggle;
 	private int sideLastLocation = -1;
-	private final JMenu languageMenu;
 	private JLabel statusText;
 	private JLabel statusRun; // run timer: elapsed time of the running script
 	private boolean headerWritten; // whether the last markCompileStart() wrote a "Started" line
@@ -578,51 +577,11 @@ public class TextEditor extends JFrame implements ActionListener,
 
 		// -- Language menu --
 
-		languageMenuItems = new LinkedHashMap<>();
-		final Set<Integer> usedShortcuts = new HashSet<>();
 		final JMenu languages = new JMenu("Language");
-		languageMenu = languages;
 		languages.setMnemonic(KeyEvent.VK_L);
-		final ButtonGroup group = new ButtonGroup();
-
-		// get list of languages, and sort them by name
-		final ArrayList<ScriptLanguage> list =
-			new ArrayList<>(scriptService.getLanguages());
-		list.sort((l1, l2) -> {
-			final String name1 = languageDisplayName(l1);
-			final String name2 = languageDisplayName(l2);
-			return MiscUtils.compare(name1, name2);
-		});
-		list.add(null);
-
-		final Map<String, ScriptLanguage> languageMap =
-			new HashMap<>();
-		for (final ScriptLanguage language : list) {
-			final String name = language == null ? "None" : languageDisplayName(language);
-			languageMap.put(name, language);
-
-			final JRadioButtonMenuItem item = new JRadioButtonMenuItem(name);
-			if (language == null) {
-				noneLanguageItem = item;
-			}
-			else {
-				languageMenuItems.put(language, item);
-			}
-
-			int shortcut = -1;
-			for (final char ch : name.toCharArray()) {
-				final int keyCode = KeyStroke.getKeyStroke(ch, 0).getKeyCode();
-				if (usedShortcuts.contains(keyCode)) continue;
-				shortcut = keyCode;
-				usedShortcuts.add(shortcut);
-				break;
-			}
-			if (shortcut > 0) item.setMnemonic(shortcut);
-			item.addActionListener(e -> setLanguage(language, true));
-
-			group.add(item);
-			languages.add(item);
-		}
+		languageMenuItems = createLanguageItems();
+		languageMenuItems.values().forEach(languages::add);
+		noneLanguageItem = languageMenuItems.remove(null); // tracked separately
 		noneLanguageItem.setSelected(true);
 		mbar.add(languages);
 
@@ -2162,7 +2121,7 @@ public class TextEditor extends JFrame implements ActionListener,
 		statusLang.setFocusable(false);
 		statusLang.setFont(statusLang.getFont().deriveFont(statusLang.getFont().getSize2D() * .9f));
 		statusLang.addActionListener(e -> {
-			final JPopupMenu menu = languageMenu.getPopupMenu();
+			final JPopupMenu menu = languagePopup();
 			menu.show(statusLang, 0, -menu.getPreferredSize().height); // opens upwards: the bar is at the bottom
 		});
 		statusSupport = new JButton();
@@ -2298,6 +2257,49 @@ public class TextEditor extends JFrame implements ActionListener,
 		if (toolbarStyle) b.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
 		b.setFont(b.getFont().deriveFont(b.getFont().getSize2D() * .9f));
 		return b;
+	}
+
+	/**
+	 * Creates the items of a language menu: one per available language, sorted by
+	 * name, then "None" (under the {@code null} key). Each call creates new items,
+	 * as a component cannot be in two menus at once
+	 */
+	private Map<ScriptLanguage, JRadioButtonMenuItem> createLanguageItems() {
+		// get list of languages, and sort them by name
+		final List<ScriptLanguage> list = new ArrayList<>(scriptService.getLanguages());
+		list.sort((l1, l2) -> MiscUtils.compare(languageDisplayName(l1), languageDisplayName(l2)));
+		list.add(null);
+
+		final Map<ScriptLanguage, JRadioButtonMenuItem> items = new LinkedHashMap<>();
+		final Set<Integer> usedShortcuts = new HashSet<>();
+		final ButtonGroup group = new ButtonGroup();
+		for (final ScriptLanguage language : list) {
+			final String name = language == null ? "None" : languageDisplayName(language);
+			final JRadioButtonMenuItem item = new JRadioButtonMenuItem(name);
+			for (final char ch : name.toCharArray()) {
+				final int keyCode = KeyStroke.getKeyStroke(ch, 0).getKeyCode();
+				if (!usedShortcuts.add(keyCode)) continue;
+				if (keyCode > 0) item.setMnemonic(keyCode);
+				break;
+			}
+			item.addActionListener(e -> setLanguage(language, true));
+			group.add(item);
+			items.put(language, item);
+		}
+		return items;
+	}
+
+	/**
+	 * Menu of the language button. NB: do not show the popup of the menu bar's
+	 * Language menu instead: that changes its invoker, after which it no longer
+	 * opens from the menu bar
+	 */
+	private JPopupMenu languagePopup() {
+		final JPopupMenu menu = new JPopupMenu();
+		final Map<ScriptLanguage, JRadioButtonMenuItem> items = createLanguageItems();
+		items.getOrDefault(getCurrentLanguage(), items.get(null)).setSelected(true);
+		items.values().forEach(menu::add);
+		return menu;
 	}
 
 	/** Menu of the indentation button: what the Tab key inserts, tab width, and conversion of existing indentation */
