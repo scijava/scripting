@@ -245,6 +245,9 @@ final class TypedAST {
 		final CompilerConfiguration config = new CompilerConfiguration();
 		// NB: Collect all errors, rather than stopping at the first few.
 		config.setTolerance(Integer.MAX_VALUE);
+		// Prevent Groovy Grape from grabbing as a security measure
+		// TODO: We could probably enable this down the line
+		config.setDisabledGlobalASTTransformations(Collections.singleton("groovy.grape.GrabAnnotationTransformation"));
 		final GroovyClassLoader gcl = new GroovyClassLoader(loader, config);
 		try {
 			final CompilationUnit unit = new CompilationUnit(config, null, gcl);

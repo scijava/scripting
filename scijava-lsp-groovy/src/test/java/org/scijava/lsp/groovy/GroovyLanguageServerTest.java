@@ -35,7 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import groovy.grape.Grape;
+import groovy.grape.GrapeEngine;
+
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.*;
@@ -74,6 +78,19 @@ public class GroovyLanguageServerTest {
 			return null;
 		}
 	};
+
+	/** Gives access to the engine {@link Grape} grabs with. */
+	private static final class GrapeAccess extends Grape {
+
+		/** Replaces the engine, returning the previous one (null if unset). */
+		static GrapeEngine swap(final GrapeEngine engine) {
+			synchronized (Grape.class) {
+				final GrapeEngine previous = instance;
+				instance = engine;
+				return previous;
+			}
+		}
+	}
 
 	private static Context context;
 
@@ -221,6 +238,44 @@ public class GroovyLanguageServerTest {
 		assertEquals(Collections.singletonList(
 			"Error@0:8-15 The variable [missing] is undeclared."), problems(env,
 				"println missing\n"));
+	}
+
+	/**
+	 * Analyzing a script must not grab its dependencies: that would access the
+	 * network, and could run downloaded code, for a script merely being edited.
+	 */
+	@Test
+	public void testAnalysisDoesNotGrab() throws Exception {
+		// NB: Without Ivy, as here, Groovy would silently grab nothing. So record
+		// the calls to a fake engine, which needs no network either.
+		final List<String> calls = Collections.synchronizedList(
+			new ArrayList<>());
+		final GrapeEngine engine = (GrapeEngine) Proxy.newProxyInstance(
+			GrapeEngine.class.getClassLoader(), new Class<?>[] {
+				GrapeEngine.class }, (proxy, method, args) -> {
+					calls.add(method.getName());
+					return null;
+				});
+		final GrapeEngine original = GrapeAccess.swap(engine);
+		try {
+			final String grab = "@Grab('com.example:foo:1.0')\n";
+			for (final String header : new String[] { grab,
+				"@GrabResolver(name='r', root='http://localhost/')\n" + grab,
+				"@Grapes([@Grab('com.example:foo:1.0')])\n",
+				"@groovy.lang.Grab('com.example:foo:1.0')\n",
+				"import groovy.lang.Grab as G\n@G('com.example:foo:1.0')\n" })
+			{
+				final String code = header + "def s = 'hello'\n";
+				problems(code);
+				// The rest of the script is still analyzed.
+				assertTrue(complete(code + "s.toUpp").contains("toUpperCase"),
+					header);
+				assertEquals(Collections.emptyList(), calls, header);
+			}
+		}
+		finally {
+			GrapeAccess.swap(original);
+		}
 	}
 
 	/**
