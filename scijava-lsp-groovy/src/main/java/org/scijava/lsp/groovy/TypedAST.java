@@ -34,6 +34,7 @@ import groovy.lang.GroovyClassLoader;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -50,12 +51,14 @@ import java.util.regex.Pattern;
 import javax.script.ScriptContext;
 
 import org.codehaus.groovy.ast.ASTNode;
+import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.GenericsType;
+import org.codehaus.groovy.ast.ImportNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
@@ -525,6 +528,12 @@ final class TypedAST {
 	 * {@code "abc".fooBar()}). The type checker's other complaints, e.g. about
 	 * dynamically typed code, are left out: Groovy resolves those when the
 	 * script runs.
+	 * <p>
+	 * If the script grabs dependencies ({@code @Grab}), problems which may only
+	 * be due to a grabbed class are left out as well: nothing is grabbed here
+	 * (see {@link #build}), so such classes are missing, and look the same as
+	 * misspelled ones.
+	 * </p>
 	 *
 	 * @param live The interpreter where the script runs, containing bindings
 	 *          that may be used by the script.
@@ -534,6 +543,9 @@ final class TypedAST {
 		final List<? extends Message> errors = source.getErrorCollector()
 			.getErrors();
 		if (errors == null) return problems;
+		final boolean hasGrabs = grabs();
+		// Names of classes the compiler could not find, as written in the script.
+		final Set<String> maybeGrabbed = new HashSet<>();
 		for (final Message m : errors) {
 			if (!(m instanceof SyntaxErrorMessage)) continue;
 			final SyntaxException e = ((SyntaxErrorMessage) m).getCause();
@@ -541,6 +553,11 @@ final class TypedAST {
 				.getOriginalMessage().trim();
 			if (message == null || message.contains(CARET)) continue;
 			if (!message.startsWith(TYPE_CHECKING)) {
+				final Matcher missing = UNRESOLVED.matcher(message);
+				if (hasGrabs && missing.lookingAt()) {
+					maybeGrabbed.add(missing.group(1));
+					continue;
+				}
 				problems.add(new Problem(e, message, false));
 				continue;
 			}
@@ -549,6 +566,9 @@ final class TypedAST {
 					"method exists.", "");
 			final String undeclared = undeclaredVariable(complaint);
 			if (undeclared != null) {
+				// NB: Groovy takes the name of a class it cannot find for a variable,
+				// e.g. "Foo" of "Foo.bar()" after "import com.example.*".
+				if (hasGrabs && Character.isUpperCase(undeclared.charAt(0))) continue;
 				if (live.isEmpty() || live.get().getAttributesScope(
 					undeclared) == -1)
 				{
@@ -556,12 +576,58 @@ final class TypedAST {
 				}
 				continue;
 			}
-			if (isKnownTypeMissing(complaint)) {
+			// NB: The compiler resolves classes before the type checker runs, so
+			// maybeGrabbed is complete by now.
+			if (isKnownTypeMissing(complaint) && maybeGrabbed.stream().noneMatch(
+				type -> complaint.contains(" " + type + "#") || complaint.endsWith(
+					" for class: " + type)))
+			{
 				problems.add(new Problem(e, complaint, true));
 			}
 		}
 		return problems;
 	}
+
+	/** The annotations that grab dependencies: Groovy imports them by default. */
+	private static final Set<String> GRABS = new HashSet<>(Arrays.asList("Grab",
+		"Grapes", "groovy.lang.Grab", "groovy.lang.Grapes"));
+
+	/** True iff the script has a {@code @Grab} or {@code @Grapes} annotation. */
+	private boolean grabs() {
+		if (module == null) return false;
+		final boolean[] found = { false };
+		final ClassCodeVisitorSupport finder = new ClassCodeVisitorSupport() {
+
+			@Override
+			protected SourceUnit getSourceUnit() {
+				return source;
+			}
+
+			@Override
+			protected void visitAnnotation(final AnnotationNode node) {
+				// NB: An import that cannot be resolved stops the compiler before it
+				// resolves annotations, leaving their names as written.
+				final String written = node.getClassNode().getName();
+				final ImportNode imported = module.getImport(written);
+				final String name = imported == null ? written : imported
+					.getClassName();
+				if (GRABS.contains(name)) found[0] = true;
+			}
+		};
+		for (final ClassNode c : module.getClasses()) {
+			try {
+				finder.visitClass(c);
+			}
+			catch (final RuntimeException exc) {
+				// NB: Malformed tree; skip this class.
+			}
+		}
+		return found[0];
+	}
+
+	/** The compiler's complaint about a class it cannot find. */
+	private static final Pattern UNRESOLVED = Pattern.compile(
+		"unable to resolve class ([\\w.$]+)");
 
 	/** The type checker's complaint about a variable used undeclared. */
 	private static final Pattern UNDECLARED = Pattern.compile(

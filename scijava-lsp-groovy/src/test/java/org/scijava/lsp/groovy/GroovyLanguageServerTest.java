@@ -279,6 +279,70 @@ public class GroovyLanguageServerTest {
 	}
 
 	/**
+	 * Grabbed classes are not available for the analysis. Scripts that use
+	 * grabbed classes should not be given diagnoses for using grabbed classes.
+	 */
+	@Test
+	public void testDiagnoseGrabbedClasses() throws Exception {
+		final String plainGrab = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(plainGrab), plainGrab);
+
+		final String grapes = "@Grapes([@Grab('com.example:foo:1.0')])\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(grapes), grapes);
+
+		final String aliasedGrab = "import groovy.lang.Grab as G\n" +
+			"@G('com.example:foo:1.0')\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(aliasedGrab), aliasedGrab);
+
+		// The annotation need not be on an import.
+		final String grabOnMethod = "import com.example.Foo\n" +
+			"@Grab('com.example:foo:1.0')\n" +
+			"def go() { new Foo() }\n";
+		assertEquals(Collections.emptyList(), problems(grabOnMethod), grabOnMethod);
+
+		// Classes need not be imported by name
+		final String starImport = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.*\n" +
+			"def f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(starImport), starImport);
+
+		// Classes need not be imported at all.
+		final String qualifiedName = "@Grab('com.example:foo:1.0')\n" +
+			"def f = new com.example.Foo()\n" +
+			"f.go()\n" +
+			"f.name\n";
+		assertEquals(Collections.emptyList(), problems(qualifiedName), qualifiedName);
+		final String staticImport = "@Grab('com.example:foo:1.0')\n" +
+			"import static com.example.Foo.*\n" +
+			"bar(1)\n";
+		assertEquals(Collections.emptyList(), problems(staticImport), staticImport);
+
+		// Problems that have nothing to do with grabbed classes remain.
+		final String unrelated = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.*\n" +
+			"'abc'.fooBar()\n" +
+			"println missing\n";
+		assertEquals(Arrays.asList(
+			"Warning@2:0-14 Cannot find matching method java.lang.String#fooBar().",
+			"Error@3:8-15 The variable [missing] is undeclared."), problems(
+				unrelated), unrelated);
+	}
+
+	/**
 	 * Ensure callables identified by the language server are returned as
 	 * snippets, including parameters ({@code ${1:...}})
 	 */
