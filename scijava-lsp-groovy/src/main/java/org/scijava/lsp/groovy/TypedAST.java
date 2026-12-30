@@ -273,7 +273,7 @@ final class TypedAST {
 				final Set<String> definedNames = definedNames(source, module);
 				for (final ClassNode c : module.getClasses()) {
 					try {
-						typeCheck(source, c, definedNames);
+						typeCheck(unit, source, c, definedNames);
 					}
 					catch (final RuntimeException | LinkageError | AssertionError exc) {
 						// NB: Keep whatever types were inferred before the failure.
@@ -308,6 +308,8 @@ final class TypedAST {
 			@Override
 			protected void visitAnnotation(final AnnotationNode node) {
 				node.getMembers().values().removeIf(v -> !isInert(v));
+				// The class @AnnotationCollector instantiates; it has a default.
+				node.getMembers().remove("processor");
 			}
 		};
 		source.getAST().getClasses().forEach(dropper::visitClass);
@@ -328,9 +330,13 @@ final class TypedAST {
 		// Closures, which only run if called. Only @ASTTest is known to call its
 		// closure, and TransformLoader blocks it.
 		if (e instanceof ClosureExpression) return true;
-		// Properties, e.g. Closure.DELEGATE_FIRST, unless of e.g. a call's result.
-		if (e instanceof PropertyExpression) return isInert(
-			((PropertyExpression) e).getObjectExpression());
+		// Properties, e.g. Closure.DELEGATE_FIRST, unless of e.g. a call's result,
+		// or with a name to evaluate, e.g. Closure."${name()}".
+		if (e instanceof PropertyExpression) {
+			final PropertyExpression p = (PropertyExpression) e;
+			return isInert(p.getObjectExpression()) && p
+				.getProperty() instanceof ConstantExpression;
+		}
 		// Lists, e.g. [String, Integer], if all their elements are inert.
 		if (e instanceof ListExpression) return ((ListExpression) e)
 			.getExpressions().stream().allMatch(TypedAST::isInert);
@@ -357,6 +363,8 @@ final class TypedAST {
 	 * unless the live interpreter has the variable.
 	 * </p>
 	 *
+	 * @param unit The compilation, whose {@link TransformLoader} the type checker
+	 *          must use too: it instantiates classes for {@code @ClosureParams}.
 	 * @param source The script being compiled, where the type checker records
 	 *          its complaints (see {@link #problems}).
 	 * @param c The class to check: the class Groovy generates for the script
@@ -365,7 +373,8 @@ final class TypedAST {
 	 *          anywhere (see {@link #definedNames}): variables which closures and
 	 *          methods may use undeclared.
 	 */
-	private static void typeCheck(final SourceUnit source, final ClassNode c,
+	private static void typeCheck(final CompilationUnit unit,
+		final SourceUnit source, final ClassNode c,
 		final Set<String> definedNames)
 	{
 		// All bindings assigned so far, mapped to the type last assigned to it,
@@ -409,6 +418,7 @@ final class TypedAST {
 				assigned.putAll(before);
 			}
 		};
+		checker.setCompilationUnit(unit);
 		checker.addTypeCheckingExtension(new TypeCheckingExtension(checker) {
 
 			/**

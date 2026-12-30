@@ -40,9 +40,9 @@ import org.codehaus.groovy.transform.ASTTransformation;
 import org.codehaus.groovy.transform.GroovyASTTransformation;
 
 /**
- * {@link ClassLoader} for AST transformations. Used during compilation
- * within {@link TypedAST}, replacing {@link ASTTransformation} subtypes
- * not known to be safe with {@link NoOp}.
+ * {@link ClassLoader} for AST transformations, and other classes that
+ * annotations have the compiler instantiate. Used during compilation within
+ * {@link TypedAST}, replacing classes not known to be safe with {@link NoOp}.
  * <p>
  * {@link ASTTransformation}s run while a script compiles and may do
  * anything, including running the script's own code (see {@code @ASTTest}).
@@ -68,21 +68,26 @@ final class TransformLoader extends GroovyClassLoader {
 	{
 		final Class<?> c = super.loadClass(name, lookupScriptFiles,
 			preferClassOverScript, resolve);
-		// Load the class unless it's a blocked ASTTransformation
-		return ASTTransformation.class.isAssignableFrom(c) && !isAllowed(c)
-			? NoOp.class : c;
+		return isAllowed(c) ? c : NoOp.class;
 	}
 
-	/** True iff the transformation is known to be safe to run. */
-	private static boolean isAllowed(final Class<?> transformation) {
+	/** True iff the class is known to be safe to run while compiling. */
+	private static boolean isAllowed(final Class<?> c) {
 		// @ASTTest, can run arbitrary closures
-		if (transformation == ASTTestTransformation.class) return false;
+		if (c == ASTTestTransformation.class) return false;
 
-		final String name = transformation.getName();
+		final String name = c.getName();
 		// Groovy's standard annotations, e.g. @Singleton and @Delegate.
 		if (name.startsWith("org.codehaus.groovy.transform.")) return true;
 		// Groovy's annotations for beans, e.g. @Bindable.
 		if (name.startsWith("groovy.beans.")) return true;
+		// Groovy's annotations for logging, e.g. @Log.
+		if (name.startsWith("groovy.util.logging.")) return true;
+		// Classes given to Groovy's annotations, e.g. @Builder's SimpleStrategy.
+		if (name.startsWith("groovy.transform.")) return true;
+		// Classes Groovy needs to evaluate arguments, e.g. a constant's value.
+		if (name.startsWith("java.lang.") || name.startsWith("groovy.lang.") ||
+			name.startsWith("org.codehaus.groovy.vmplugin.")) return true;
 
 		// Everything else is disabled for now
 		return false;

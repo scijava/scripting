@@ -93,6 +93,16 @@ public class GroovyLanguageServerTest {
 		}
 	}
 
+	/** Records whether its constructor was called. */
+	public static class ConstructorProbe {
+
+		private static volatile boolean constructed;
+
+		public ConstructorProbe() {
+			constructed = true;
+		}
+	}
+
 	private static Context context;
 
 	@BeforeAll
@@ -364,11 +374,73 @@ public class GroovyLanguageServerTest {
 			"f { length() }\n";
 		assertDoesNotRun(strategy);
 
+		// A property's name may be computed, which runs the code within it.
+		final String computedName = "import groovy.transform.*\n" +
+			"@AnnotationCollector(mode=AnnotationCollectorMode.\"${" + call +
+			"}\")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(computedName);
+
 		// Plain arguments still work, e.g. to complete members of the delegate.
 		final String plain = "def f(@DelegatesTo(value=String, " +
 			"strategy=Closure.DELEGATE_FIRST) Closure c) { 1 }\n" +
 			"f { delegate.toUpp";
 		assertTrue(complete(plain).contains("toUpperCase"), plain);
+	}
+
+	/**
+	 * Some annotations' arguments name a class for Groovy to use while compiling,
+	 * e.g. {@link groovy.transform.builder.Builder#builderStrategy()}. Groovy
+	 * instantiates that class before checking that it is of the right type, so
+	 * {@code @Builder(builderStrategy=java.util.Timer)} would start a thread.
+	 * <p>
+	 * Analyzing a script must not do so, except for Groovy's own classes. Here,
+	 * {@link ConstructorProbe} takes the place of {@code Timer}, recording when
+	 * any instance has been created.
+	 * </p>
+	 */
+	@Test
+	public void testAnalysisDoesNotInstantiateNamedClasses() throws Exception {
+		final String type = ConstructorProbe.class.getCanonicalName();
+
+		final String processor = "import groovy.transform.*\n" +
+			"@AnnotationCollector(processor='" + ConstructorProbe.class.getName() +
+			"')\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotInstantiate(processor);
+
+		final String builder = "import groovy.transform.builder.*\n" +
+			"@Builder(builderStrategy=" + type + ")\n" +
+			"class A { int x }\n";
+		assertDoesNotInstantiate(builder);
+
+		final String handler = "import groovy.transform.*\n" +
+			"@PropertyOptions(propertyHandler=" + type + ")\n" +
+			"@TupleConstructor\n" +
+			"class A { int x }\n";
+		assertDoesNotInstantiate(handler);
+
+		final String closureParams = "import groovy.transform.stc.*\n" +
+			"def f(@ClosureParams(" + type + ") Closure c) { 1 }\n" +
+			"f { x -> x }\n";
+		assertDoesNotInstantiate(closureParams);
+
+		// Groovy's own classes still work.
+		final String simpleBuilder = "import groovy.transform.builder.*\n" +
+			"@Builder(builderStrategy=SimpleStrategy)\n" +
+			"class A { int size }\n" +
+			"new A().setSi";
+		assertTrue(complete(simpleBuilder).contains("setSize"), simpleBuilder);
+
+		final String fromString = "import groovy.transform.stc.*\n" +
+			"def f(@ClosureParams(value=FromString, options='String') Closure c) " +
+			"{ 1 }\n" +
+			"f { it.toUpp";
+		assertTrue(complete(fromString).contains("toUpperCase"), fromString);
 	}
 
 	/** Transformations not known to be safe are replaced by one doing nothing. */
@@ -1170,6 +1242,15 @@ public class GroovyLanguageServerTest {
 		finally {
 			System.clearProperty("scijava.scriptRan");
 		}
+	}
+
+	/** Asserts that analyzing the code does not create a {@link ConstructorProbe}. */
+	private static void assertDoesNotInstantiate(final String code)
+		throws Exception
+	{
+		ConstructorProbe.constructed = false;
+		problems(code);
+		assertFalse(ConstructorProbe.constructed, code);
 	}
 
 	/** The problems found in a script, e.g. {@code Error@0:4-6 message}. */
