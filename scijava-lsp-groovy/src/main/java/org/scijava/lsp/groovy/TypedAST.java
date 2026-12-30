@@ -34,6 +34,7 @@ import groovy.lang.GroovyClassLoader;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -50,16 +51,19 @@ import java.util.regex.Pattern;
 import javax.script.ScriptContext;
 
 import org.codehaus.groovy.ast.ASTNode;
+import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.GenericsType;
+import org.codehaus.groovy.ast.ImportNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.Variable;
+import org.codehaus.groovy.ast.expr.AnnotationConstantExpression;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
@@ -245,16 +249,23 @@ final class TypedAST {
 		final CompilerConfiguration config = new CompilerConfiguration();
 		// NB: Collect all errors, rather than stopping at the first few.
 		config.setTolerance(Integer.MAX_VALUE);
+		// Prevent Groovy Grape from grabbing as a security measure
+		// TODO: We could probably enable this down the line
+		config.setDisabledGlobalASTTransformations(Collections.singleton("groovy.grape.GrabAnnotationTransformation"));
 		final GroovyClassLoader gcl = new GroovyClassLoader(loader, config);
+		final GroovyClassLoader transforms = new TransformLoader(loader, config);
 		try {
-			final CompilationUnit unit = new CompilationUnit(config, null, gcl);
+			final CompilationUnit unit = new CompilationUnit(config, null, gcl,
+				transforms);
+			unit.addPhaseOperation(TypedAST::dropUnsafeArguments,
+				Phases.CONVERSION);
 			final SourceUnit source = unit.addSource("CompletionScript.groovy",
 				code);
 			try {
 				// Parse, resolve names and canonicalize; stop before bytecode.
 				unit.compile(Phases.CANONICALIZATION);
 			}
-			catch (final RuntimeException | LinkageError exc) {
+			catch (final RuntimeException | LinkageError | AssertionError exc) {
 				// NB: Compilation errors are expected. Use what we have.
 			}
 			final ModuleNode module = source.getAST();
@@ -262,7 +273,7 @@ final class TypedAST {
 				final Set<String> definedNames = definedNames(source, module);
 				for (final ClassNode c : module.getClasses()) {
 					try {
-						typeCheck(source, c, definedNames);
+						typeCheck(unit, source, c, definedNames);
 					}
 					catch (final RuntimeException | LinkageError | AssertionError exc) {
 						// NB: Keep whatever types were inferred before the failure.
@@ -274,11 +285,67 @@ final class TypedAST {
 		finally {
 			try {
 				gcl.close();
+				transforms.close();
 			}
 			catch (final IOException exc) {
 				// NB: Nothing to clean up, then.
 			}
 		}
+	}
+
+	/**
+	 * Drops the arguments of annotations that could run code: Groovy evaluates
+	 * some while compiling, e.g. the {@code strategy} of {@code @DelegatesTo}.
+	 */
+	private static void dropUnsafeArguments(final SourceUnit source) {
+		final ClassCodeVisitorSupport dropper = new ClassCodeVisitorSupport() {
+
+			@Override
+			protected SourceUnit getSourceUnit() {
+				return source;
+			}
+
+			@Override
+			protected void visitAnnotation(final AnnotationNode node) {
+				node.getMembers().values().removeIf(v -> !isInert(v));
+				// The class @AnnotationCollector instantiates; it has a default.
+				node.getMembers().remove("processor");
+				// Evaluated for @DelegatesTo, which may call a getter, e.g. Foo.bar.
+				// Without it, only methods in both owner and delegate may differ.
+				node.getMembers().remove("strategy");
+			}
+		};
+		source.getAST().getClasses().forEach(dropper::visitClass);
+	}
+
+	/** True iff the expression runs no code of the script when evaluated. */
+	private static boolean isInert(final Expression e) {
+		// Constants, e.g. 1 or 'abc'. NB: Nested annotations are constants too.
+		if (e instanceof AnnotationConstantExpression) {
+			final Object nested = ((AnnotationConstantExpression) e).getValue();
+			return ((AnnotationNode) nested).getMembers().values().stream().allMatch(
+				TypedAST::isInert);
+		}
+		if (e instanceof ConstantExpression) return true;
+		// Classes, e.g. String. NB: Variables, until Groovy resolves names.
+		if (e instanceof VariableExpression || e instanceof ClassExpression)
+			return true;
+		// Closures, which only run if called. Only @ASTTest is known to call its
+		// closure, and TransformLoader blocks it.
+		if (e instanceof ClosureExpression) return true;
+		// Properties, e.g. TypeCheckingMode.SKIP, unless of e.g. a call's result,
+		// or with a name to evaluate, e.g. TypeCheckingMode."${name()}".
+		if (e instanceof PropertyExpression) {
+			final PropertyExpression p = (PropertyExpression) e;
+			return isInert(p.getObjectExpression()) && p
+				.getProperty() instanceof ConstantExpression;
+		}
+		// Lists, e.g. [String, Integer], if all their elements are inert.
+		if (e instanceof ListExpression) return ((ListExpression) e)
+			.getExpressions().stream().allMatch(TypedAST::isInert);
+
+		// Everything else may run code, e.g. method and constructor calls.
+		return false;
 	}
 
 	/**
@@ -299,6 +366,8 @@ final class TypedAST {
 	 * unless the live interpreter has the variable.
 	 * </p>
 	 *
+	 * @param unit The compilation, whose {@link TransformLoader} the type checker
+	 *          must use too: it instantiates classes for {@code @ClosureParams}.
 	 * @param source The script being compiled, where the type checker records
 	 *          its complaints (see {@link #problems}).
 	 * @param c The class to check: the class Groovy generates for the script
@@ -307,7 +376,8 @@ final class TypedAST {
 	 *          anywhere (see {@link #definedNames}): variables which closures and
 	 *          methods may use undeclared.
 	 */
-	private static void typeCheck(final SourceUnit source, final ClassNode c,
+	private static void typeCheck(final CompilationUnit unit,
+		final SourceUnit source, final ClassNode c,
 		final Set<String> definedNames)
 	{
 		// All bindings assigned so far, mapped to the type last assigned to it,
@@ -351,6 +421,7 @@ final class TypedAST {
 				assigned.putAll(before);
 			}
 		};
+		checker.setCompilationUnit(unit);
 		checker.addTypeCheckingExtension(new TypeCheckingExtension(checker) {
 
 			/**
@@ -522,6 +593,12 @@ final class TypedAST {
 	 * {@code "abc".fooBar()}). The type checker's other complaints, e.g. about
 	 * dynamically typed code, are left out: Groovy resolves those when the
 	 * script runs.
+	 * <p>
+	 * If the script grabs dependencies ({@code @Grab}), problems which may only
+	 * be due to a grabbed class are left out as well: nothing is grabbed here
+	 * (see {@link #build}), so such classes are missing, and look the same as
+	 * misspelled ones.
+	 * </p>
 	 *
 	 * @param live The interpreter where the script runs, containing bindings
 	 *          that may be used by the script.
@@ -531,6 +608,9 @@ final class TypedAST {
 		final List<? extends Message> errors = source.getErrorCollector()
 			.getErrors();
 		if (errors == null) return problems;
+		final boolean hasGrabs = grabs();
+		// Names of classes the compiler could not find, as written in the script.
+		final Set<String> maybeGrabbed = new HashSet<>();
 		for (final Message m : errors) {
 			if (!(m instanceof SyntaxErrorMessage)) continue;
 			final SyntaxException e = ((SyntaxErrorMessage) m).getCause();
@@ -538,6 +618,11 @@ final class TypedAST {
 				.getOriginalMessage().trim();
 			if (message == null || message.contains(CARET)) continue;
 			if (!message.startsWith(TYPE_CHECKING)) {
+				final Matcher missing = UNRESOLVED.matcher(message);
+				if (hasGrabs && missing.lookingAt()) {
+					maybeGrabbed.add(missing.group(1));
+					continue;
+				}
 				problems.add(new Problem(e, message, false));
 				continue;
 			}
@@ -546,6 +631,9 @@ final class TypedAST {
 					"method exists.", "");
 			final String undeclared = undeclaredVariable(complaint);
 			if (undeclared != null) {
+				// NB: Groovy takes the name of a class it cannot find for a variable,
+				// e.g. "Foo" of "Foo.bar()" after "import com.example.*".
+				if (hasGrabs && Character.isUpperCase(undeclared.charAt(0))) continue;
 				if (live.isEmpty() || live.get().getAttributesScope(
 					undeclared) == -1)
 				{
@@ -553,12 +641,58 @@ final class TypedAST {
 				}
 				continue;
 			}
-			if (isKnownTypeMissing(complaint)) {
+			// NB: The compiler resolves classes before the type checker runs, so
+			// maybeGrabbed is complete by now.
+			if (isKnownTypeMissing(complaint) && maybeGrabbed.stream().noneMatch(
+				type -> complaint.contains(" " + type + "#") || complaint.endsWith(
+					" for class: " + type)))
+			{
 				problems.add(new Problem(e, complaint, true));
 			}
 		}
 		return problems;
 	}
+
+	/** The annotations that grab dependencies: Groovy imports them by default. */
+	private static final Set<String> GRABS = new HashSet<>(Arrays.asList("Grab",
+		"Grapes", "groovy.lang.Grab", "groovy.lang.Grapes"));
+
+	/** True iff the script has a {@code @Grab} or {@code @Grapes} annotation. */
+	private boolean grabs() {
+		if (module == null) return false;
+		final boolean[] found = { false };
+		final ClassCodeVisitorSupport finder = new ClassCodeVisitorSupport() {
+
+			@Override
+			protected SourceUnit getSourceUnit() {
+				return source;
+			}
+
+			@Override
+			protected void visitAnnotation(final AnnotationNode node) {
+				// NB: An import that cannot be resolved stops the compiler before it
+				// resolves annotations, leaving their names as written.
+				final String written = node.getClassNode().getName();
+				final ImportNode imported = module.getImport(written);
+				final String name = imported == null ? written : imported
+					.getClassName();
+				if (GRABS.contains(name)) found[0] = true;
+			}
+		};
+		for (final ClassNode c : module.getClasses()) {
+			try {
+				finder.visitClass(c);
+			}
+			catch (final RuntimeException exc) {
+				// NB: Malformed tree; skip this class.
+			}
+		}
+		return found[0];
+	}
+
+	/** The compiler's complaint about a class it cannot find. */
+	private static final Pattern UNRESOLVED = Pattern.compile(
+		"unable to resolve class ([\\w.$]+)");
 
 	/** The type checker's complaint about a variable used undeclared. */
 	private static final Pattern UNDECLARED = Pattern.compile(

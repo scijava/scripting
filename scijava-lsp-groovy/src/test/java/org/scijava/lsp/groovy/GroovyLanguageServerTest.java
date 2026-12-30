@@ -35,7 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import groovy.grape.Grape;
+import groovy.grape.GrapeEngine;
+
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.*;
@@ -47,6 +51,7 @@ import javax.script.ScriptContext;
 import javax.script.ScriptEngine;
 import javax.script.SimpleScriptContext;
 
+import org.codehaus.groovy.control.CompilerConfiguration;
 import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.junit.jupiter.api.*;
@@ -74,6 +79,38 @@ public class GroovyLanguageServerTest {
 			return null;
 		}
 	};
+
+	/** Gives access to the engine {@link Grape} grabs with. */
+	private static final class GrapeAccess extends Grape {
+
+		/** Replaces the engine, returning the previous one (null if unset). */
+		static GrapeEngine swap(final GrapeEngine engine) {
+			synchronized (Grape.class) {
+				final GrapeEngine previous = instance;
+				instance = engine;
+				return previous;
+			}
+		}
+	}
+
+	/** Records whether its constructor was called. */
+	public static class ConstructorProbe {
+
+		private static volatile boolean constructed;
+
+		public ConstructorProbe() {
+			constructed = true;
+		}
+	}
+
+	/** Has a getter that analyzing a script must not call. */
+	public static class GetterProbe {
+
+		public static int getStrategy() {
+			System.setProperty("scijava.scriptRan", "ran");
+			return 0;
+		}
+	}
 
 	private static Context context;
 
@@ -221,6 +258,279 @@ public class GroovyLanguageServerTest {
 		assertEquals(Collections.singletonList(
 			"Error@0:8-15 The variable [missing] is undeclared."), problems(env,
 				"println missing\n"));
+	}
+
+	/**
+	 * Analyzing a script must not grab its dependencies: that would access the
+	 * network, and could run downloaded code, for a script merely being edited.
+	 */
+	@Test
+	public void testAnalysisDoesNotGrab() throws Exception {
+		// NB: Without Ivy, as here, Groovy would silently grab nothing. So record
+		// the calls to a fake engine, which needs no network either.
+		final List<String> calls = Collections.synchronizedList(
+			new ArrayList<>());
+		final GrapeEngine engine = (GrapeEngine) Proxy.newProxyInstance(
+			GrapeEngine.class.getClassLoader(), new Class<?>[] {
+				GrapeEngine.class }, (proxy, method, args) -> {
+					calls.add(method.getName());
+					return null;
+				});
+		final GrapeEngine original = GrapeAccess.swap(engine);
+		try {
+			final String grab = "@Grab('com.example:foo:1.0')\n";
+			for (final String header : new String[] { grab,
+				"@GrabResolver(name='r', root='http://localhost/')\n" + grab,
+				"@Grapes([@Grab('com.example:foo:1.0')])\n",
+				"@groovy.lang.Grab('com.example:foo:1.0')\n",
+				"import groovy.lang.Grab as G\n@G('com.example:foo:1.0')\n" })
+			{
+				final String code = header + "def s = 'hello'\n";
+				problems(code);
+				// The rest of the script is still analyzed.
+				assertTrue(complete(code + "s.toUpp").contains("toUpperCase"),
+					header);
+				assertEquals(Collections.emptyList(), calls, header);
+			}
+		}
+		finally {
+			GrapeAccess.swap(original);
+		}
+	}
+
+	/**
+	 * Analyzing a script must not run its code, as {@code @ASTTest} would. But
+	 * Groovy's other transformations must still run, even beside it.
+	 */
+	@Test
+	public void testAnalysisRunsOnlySafeTransformations() throws Exception {
+		final String closure = "{ System.setProperty('scijava.scriptRan', 'ran') }";
+
+		final String plain = "import groovy.transform.ASTTest\n" +
+			"@ASTTest(value=" + closure + ")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(plain);
+
+		final String aliased = "import groovy.transform.ASTTest as T\n" +
+			"@T(value=" + closure + ")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(aliased);
+
+		final String qualifiedName = "@groovy.transform.ASTTest(value=" + closure +
+			")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(qualifiedName);
+
+		// Within another annotation, which the compiler replaces with it.
+		final String collected = "import groovy.transform.*\n" +
+			"@ASTTest(value=" + closure + ")\n" +
+			"@AnnotationCollector\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(collected);
+
+		// Beside @ASTTest, members made by other transformations are completed.
+		final String blocked = "@groovy.transform.ASTTest(value={ 1 })\n" +
+			"def f() { 1 }\n";
+
+		final String singleton = blocked +
+			"@Singleton class A {}\n" +
+			"A.getInst";
+		assertTrue(complete(singleton).contains("getInstance"), singleton);
+
+		final String delegate = blocked +
+			"class A { @Delegate List l = [] }\n" +
+			"new A().isEm";
+		assertTrue(complete(delegate).contains("isEmpty"), delegate);
+
+		final String bindable = blocked +
+			"@groovy.beans.Bindable class A { int x }\n" +
+			"new A().addProp";
+		assertTrue(complete(bindable).contains("addPropertyChangeListener"),
+			bindable);
+
+		final String field = blocked +
+			"@groovy.transform.Field String s = 'a'\n" +
+			"s.toUpp";
+		assertTrue(complete(field).contains("toUpperCase"), field);
+	}
+
+	/**
+	 * Groovy evaluates some annotations' arguments while compiling. Analyzing a
+	 * script must not run code within them.
+	 */
+	@Test
+	public void testAnalysisDoesNotRunAnnotationArguments() throws Exception {
+		final String call = "System.setProperty('scijava.scriptRan', 'ran')";
+
+		final String mode = "import groovy.transform.*\n" +
+			"@AnnotationCollector(mode=" + call + ")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(mode);
+
+		final String processor = "import groovy.transform.*\n" +
+			"@AnnotationCollector(processor=" + call + ")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(processor);
+
+		final String strategy = "def f(@DelegatesTo(value=String, strategy=" +
+			call + ".length()) Closure c) { 1 }\n" +
+			"f { length() }\n";
+		assertDoesNotRun(strategy);
+
+		// A property's name may be computed, which runs the code within it.
+		final String computedName = "import groovy.transform.*\n" +
+			"@AnnotationCollector(mode=AnnotationCollectorMode.\"${" + call +
+			"}\")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(computedName);
+
+		// What looks like a constant may be a getter.
+		final String getter = "def f(@DelegatesTo(value=String, strategy=" +
+			GetterProbe.class.getCanonicalName() + ".strategy) Closure c) { 1 }\n" +
+			"f { length() }\n";
+		assertDoesNotRun(getter);
+
+		// Plain arguments still work, e.g. to complete members of the delegate.
+		final String plain = "def f(@DelegatesTo(value=String, " +
+			"strategy=Closure.DELEGATE_FIRST) Closure c) { 1 }\n" +
+			"f { delegate.toUpp";
+		assertTrue(complete(plain).contains("toUpperCase"), plain);
+	}
+
+	/**
+	 * Some annotations' arguments name a class for Groovy to use while compiling,
+	 * e.g. {@link groovy.transform.builder.Builder#builderStrategy()}. Groovy
+	 * instantiates that class before checking that it is of the right type, so
+	 * {@code @Builder(builderStrategy=java.util.Timer)} would start a thread.
+	 * <p>
+	 * Analyzing a script must not do so, except for Groovy's own classes. Here,
+	 * {@link ConstructorProbe} takes the place of {@code Timer}, recording when
+	 * any instance has been created.
+	 * </p>
+	 */
+	@Test
+	public void testAnalysisDoesNotInstantiateNamedClasses() throws Exception {
+		final String type = ConstructorProbe.class.getCanonicalName();
+
+		final String processor = "import groovy.transform.*\n" +
+			"@AnnotationCollector(processor='" + ConstructorProbe.class.getName() +
+			"')\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotInstantiate(processor);
+
+		final String builder = "import groovy.transform.builder.*\n" +
+			"@Builder(builderStrategy=" + type + ")\n" +
+			"class A { int x }\n";
+		assertDoesNotInstantiate(builder);
+
+		final String handler = "import groovy.transform.*\n" +
+			"@PropertyOptions(propertyHandler=" + type + ")\n" +
+			"@TupleConstructor\n" +
+			"class A { int x }\n";
+		assertDoesNotInstantiate(handler);
+
+		final String closureParams = "import groovy.transform.stc.*\n" +
+			"def f(@ClosureParams(" + type + ") Closure c) { 1 }\n" +
+			"f { x -> x }\n";
+		assertDoesNotInstantiate(closureParams);
+
+		// Groovy's own classes still work.
+		final String simpleBuilder = "import groovy.transform.builder.*\n" +
+			"@Builder(builderStrategy=SimpleStrategy)\n" +
+			"class A { int size }\n" +
+			"new A().setSi";
+		assertTrue(complete(simpleBuilder).contains("setSize"), simpleBuilder);
+
+		final String fromString = "import groovy.transform.stc.*\n" +
+			"def f(@ClosureParams(value=FromString, options='String') Closure c) " +
+			"{ 1 }\n" +
+			"f { it.toUpp";
+		assertTrue(complete(fromString).contains("toUpperCase"), fromString);
+	}
+
+	/** Transformations not known to be safe are replaced by one doing nothing. */
+	@Test
+	public void testTransformLoaderAllowlist() throws Exception {
+		try (final TransformLoader loader = new TransformLoader(getClass()
+			.getClassLoader(), new CompilerConfiguration()))
+		{
+			assertEquals(TransformLoader.NoOp.class, loader.loadClass(
+				"groovy.grape.GrabAnnotationTransformation"));
+		}
+	}
+
+	/**
+	 * Grabbed classes are not available for the analysis. Scripts that use
+	 * grabbed classes should not be given diagnoses for using grabbed classes.
+	 */
+	@Test
+	public void testDiagnoseGrabbedClasses() throws Exception {
+		final String plainGrab = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(plainGrab), plainGrab);
+
+		final String grapes = "@Grapes([@Grab('com.example:foo:1.0')])\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(grapes), grapes);
+
+		final String aliasedGrab = "import groovy.lang.Grab as G\n" +
+			"@G('com.example:foo:1.0')\n" +
+			"import com.example.Foo\n" +
+			"Foo f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(aliasedGrab), aliasedGrab);
+
+		// The annotation need not be on an import.
+		final String grabOnMethod = "import com.example.Foo\n" +
+			"@Grab('com.example:foo:1.0')\n" +
+			"def go() { new Foo() }\n";
+		assertEquals(Collections.emptyList(), problems(grabOnMethod), grabOnMethod);
+
+		// Classes need not be imported by name
+		final String starImport = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.*\n" +
+			"def f = new Foo()\n" +
+			"f.go()\n" +
+			"Foo.bar()\n";
+		assertEquals(Collections.emptyList(), problems(starImport), starImport);
+
+		// Classes need not be imported at all.
+		final String qualifiedName = "@Grab('com.example:foo:1.0')\n" +
+			"def f = new com.example.Foo()\n" +
+			"f.go()\n" +
+			"f.name\n";
+		assertEquals(Collections.emptyList(), problems(qualifiedName), qualifiedName);
+		final String staticImport = "@Grab('com.example:foo:1.0')\n" +
+			"import static com.example.Foo.*\n" +
+			"bar(1)\n";
+		assertEquals(Collections.emptyList(), problems(staticImport), staticImport);
+
+		// Problems that have nothing to do with grabbed classes remain.
+		final String unrelated = "@Grab('com.example:foo:1.0')\n" +
+			"import com.example.*\n" +
+			"'abc'.fooBar()\n" +
+			"println missing\n";
+		assertEquals(Arrays.asList(
+			"Warning@2:0-14 Cannot find matching method java.lang.String#fooBar().",
+			"Error@3:8-15 The variable [missing] is undeclared."), problems(
+				unrelated), unrelated);
 	}
 
 	/**
@@ -932,6 +1242,30 @@ public class GroovyLanguageServerTest {
 			LanguageServerService.class);
 		return env.live().map(live -> new ScriptSession(servers, TEST_LANGUAGE,
 			live)).orElseGet(() -> new ScriptSession(servers, TEST_LANGUAGE));
+	}
+
+	/**
+	 * Asserts that analyzing the code finds no problems, and does not set the
+	 * system property {@code scijava.scriptRan}, which the code would if run.
+	 */
+	private static void assertDoesNotRun(final String code) throws Exception {
+		System.clearProperty("scijava.scriptRan");
+		try {
+			assertEquals(Collections.emptyList(), problems(code), code);
+			assertNull(System.getProperty("scijava.scriptRan"), code);
+		}
+		finally {
+			System.clearProperty("scijava.scriptRan");
+		}
+	}
+
+	/** Asserts that analyzing the code does not create a {@link ConstructorProbe}. */
+	private static void assertDoesNotInstantiate(final String code)
+		throws Exception
+	{
+		ConstructorProbe.constructed = false;
+		problems(code);
+		assertFalse(ConstructorProbe.constructed, code);
 	}
 
 	/** The problems found in a script, e.g. {@code Error@0:4-6 message}. */
