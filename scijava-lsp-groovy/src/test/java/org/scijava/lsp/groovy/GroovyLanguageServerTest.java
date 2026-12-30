@@ -103,6 +103,15 @@ public class GroovyLanguageServerTest {
 		}
 	}
 
+	/** Has a getter that analyzing a script must not call. */
+	public static class GetterProbe {
+
+		public static int getStrategy() {
+			System.setProperty("scijava.scriptRan", "ran");
+			return 0;
+		}
+	}
+
 	private static Context context;
 
 	@BeforeAll
@@ -382,6 +391,12 @@ public class GroovyLanguageServerTest {
 			"@Foo\n" +
 			"def f() { 1 }\n";
 		assertDoesNotRun(computedName);
+
+		// What looks like a constant may be a getter.
+		final String getter = "def f(@DelegatesTo(value=String, strategy=" +
+			GetterProbe.class.getCanonicalName() + ".strategy) Closure c) { 1 }\n" +
+			"f { length() }\n";
+		assertDoesNotRun(getter);
 
 		// Plain arguments still work, e.g. to complete members of the delegate.
 		final String plain = "def f(@DelegatesTo(value=String, " +

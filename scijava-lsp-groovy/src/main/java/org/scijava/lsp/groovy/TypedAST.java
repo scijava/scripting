@@ -310,6 +310,9 @@ final class TypedAST {
 				node.getMembers().values().removeIf(v -> !isInert(v));
 				// The class @AnnotationCollector instantiates; it has a default.
 				node.getMembers().remove("processor");
+				// Evaluated for @DelegatesTo, which may call a getter, e.g. Foo.bar.
+				// Without it, only methods in both owner and delegate may differ.
+				node.getMembers().remove("strategy");
 			}
 		};
 		source.getAST().getClasses().forEach(dropper::visitClass);
@@ -330,8 +333,8 @@ final class TypedAST {
 		// Closures, which only run if called. Only @ASTTest is known to call its
 		// closure, and TransformLoader blocks it.
 		if (e instanceof ClosureExpression) return true;
-		// Properties, e.g. Closure.DELEGATE_FIRST, unless of e.g. a call's result,
-		// or with a name to evaluate, e.g. Closure."${name()}".
+		// Properties, e.g. TypeCheckingMode.SKIP, unless of e.g. a call's result,
+		// or with a name to evaluate, e.g. TypeCheckingMode."${name()}".
 		if (e instanceof PropertyExpression) {
 			final PropertyExpression p = (PropertyExpression) e;
 			return isInert(p.getObjectExpression()) && p
