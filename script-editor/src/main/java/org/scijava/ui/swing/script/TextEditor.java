@@ -54,7 +54,6 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.beans.PropertyChangeListener;
-import java.io.BufferedReader;
 import java.io.CharArrayWriter;
 import java.io.File;
 import java.io.FileInputStream;
@@ -102,8 +101,6 @@ import java.util.Vector;
 import java.util.concurrent.ExecutionException;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.ZipException;
 
@@ -1697,33 +1694,16 @@ public class TextEditor extends JFrame implements ActionListener,
 		return label == null || label.trim().isEmpty() ? language.getLanguageName() : label;
 	}
 
-	/** Matches a shebang line declaring the script language. */
-	private static final Pattern SHEBANG = Pattern.compile("^#!\\s*(.+?)\\s*$");
-
-	/** Matches the language attribute of a {@code #@script} directive. */
-	private static final Pattern SCRIPT_LANGUAGE = Pattern.compile(
-		"^\\s*#@script\\s*\\(.*\\blanguage\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
-
 	/**
-	 * Determines the language of a script template: a language declared by a
-	 * {@code #!} line or {@code #@script(language="...")} directive in the
-	 * template's leading lines wins; otherwise, the language associated with the
-	 * file extension is used.
-	 * <p>
-	 * TODO: Ideally, this would use scijava-common API rather than a bespoke
-	 * mini-parser. {@code ScriptInfo#parseParameters()} does understand these
-	 * declarations, but also registers the script as a module (see
-	 * {@code ScriptDirectiveScriptProcessor}), which is unwanted for templates.
-	 * What we would like there is a side-effect-free way to ask about a script
-	 * without registering it, e.g. {@code ScriptService#getLanguage(URL)} or a
-	 * {@code ScriptInfo} flag/subclass which skips {@code addModule}.
-	 * </p>
+	 * Determines the language of a script template: the one its header declares,
+	 * if any; otherwise, the one associated with the file extension.
+	 *
+	 * @see ScriptLanguageHeader
 	 */
 	private ScriptLanguage templateLanguage(final URL url, final String ext) {
 		final String declared = declaredLanguage(url);
 		if (declared != null) {
-			ScriptLanguage lang = scriptService.getLanguageByName(declared);
-			if (lang == null) lang = scriptService.getLanguageByExtension(declared);
+			final ScriptLanguage lang = ScriptLanguageHeader.find(scriptService, declared);
 			if (lang != null) return lang;
 			log.warn("Unknown script language '" + declared + "' in template: " + url);
 		}
@@ -1732,19 +1712,9 @@ public class TextEditor extends JFrame implements ActionListener,
 
 	/** Scans the head of a template for a language declaration. */
 	private String declaredLanguage(final URL url) {
-		try (final BufferedReader in = new BufferedReader(new InputStreamReader(
-			url.openStream(), StandardCharsets.UTF_8)))
-		{
-			for (int i = 0; i < 50; i++) {
-				final String line = in.readLine();
-				if (line == null) break;
-				if (i == 0) {
-					final Matcher m = SHEBANG.matcher(line);
-					if (m.matches()) return m.group(1);
-				}
-				final Matcher m = SCRIPT_LANGUAGE.matcher(line);
-				if (m.find()) return m.group(1) != null ? m.group(1) : m.group(2);
-			}
+		try (final InputStream in = url.openStream()) {
+			return ScriptLanguageHeader.parse(new String(in.readAllBytes(),
+				StandardCharsets.UTF_8));
 		}
 		catch (final IOException exc) {
 			log.debug(exc);
@@ -1823,9 +1793,7 @@ public class TextEditor extends JFrame implements ActionListener,
 	public void loadTemplate(final URL url) {
 		final String path = url.getPath();
 		final String ext = FileUtils.getExtension(path);
-		final ScriptLanguage language =
-			ext.isEmpty() ? null : scriptService.getLanguageByExtension(ext);
-		loadTemplate(url, language);
+		loadTemplate(url, templateLanguage(url, ext));
 	}
 
 	public void loadTemplate(final URL url, final ScriptLanguage language) {
