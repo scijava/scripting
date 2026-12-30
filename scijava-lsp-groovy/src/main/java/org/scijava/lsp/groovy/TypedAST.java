@@ -307,28 +307,36 @@ final class TypedAST {
 
 			@Override
 			protected void visitAnnotation(final AnnotationNode node) {
-				node.getMembers().values().removeIf(v -> !isPlain(v));
+				node.getMembers().values().removeIf(v -> !isInert(v));
 			}
 		};
 		source.getAST().getClasses().forEach(dropper::visitClass);
 	}
 
-	/** True iff evaluating an annotation's argument runs no code of the script. */
-	private static boolean isPlain(final Expression e) {
-		// Nested values, e.g. [String, Integer], Closure.DELEGATE_FIRST or @Foo(1).
-		if (e instanceof ListExpression) return ((ListExpression) e)
-			.getExpressions().stream().allMatch(TypedAST::isPlain);
-		if (e instanceof PropertyExpression) return isPlain(
-			((PropertyExpression) e).getObjectExpression());
+	/** True iff the expression runs no code of the script when evaluated. */
+	private static boolean isInert(final Expression e) {
+		// Constants, e.g. 1 or 'abc'. NB: Nested annotations are constants too.
 		if (e instanceof AnnotationConstantExpression) {
 			final Object nested = ((AnnotationConstantExpression) e).getValue();
 			return ((AnnotationNode) nested).getMembers().values().stream().allMatch(
-				TypedAST::isPlain);
+				TypedAST::isInert);
 		}
-		// NB: Classes are still variables here, as names are not yet resolved.
-		// Closures are not called: only @ASTTest does, which does not run.
-		return e instanceof ConstantExpression || e instanceof VariableExpression ||
-			e instanceof ClassExpression || e instanceof ClosureExpression;
+		if (e instanceof ConstantExpression) return true;
+		// Classes, e.g. String. NB: Variables, until Groovy resolves names.
+		if (e instanceof VariableExpression || e instanceof ClassExpression)
+			return true;
+		// Closures, which only run if called. Only @ASTTest is known to call its
+		// closure, and TransformLoader blocks it.
+		if (e instanceof ClosureExpression) return true;
+		// Properties, e.g. Closure.DELEGATE_FIRST, unless of e.g. a call's result.
+		if (e instanceof PropertyExpression) return isInert(
+			((PropertyExpression) e).getObjectExpression());
+		// Lists, e.g. [String, Integer], if all their elements are inert.
+		if (e instanceof ListExpression) return ((ListExpression) e)
+			.getExpressions().stream().allMatch(TypedAST::isInert);
+
+		// Everything else may run code, e.g. method and constructor calls.
+		return false;
 	}
 
 	/**
