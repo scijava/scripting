@@ -252,8 +252,10 @@ final class TypedAST {
 		// TODO: We could probably enable this down the line
 		config.setDisabledGlobalASTTransformations(Collections.singleton("groovy.grape.GrabAnnotationTransformation"));
 		final GroovyClassLoader gcl = new GroovyClassLoader(loader, config);
+		final GroovyClassLoader transforms = new TransformLoader(loader, config);
 		try {
-			final CompilationUnit unit = new CompilationUnit(config, null, gcl);
+			final CompilationUnit unit = new CompilationUnit(config, null, gcl,
+				transforms);
 			final SourceUnit source = unit.addSource("CompletionScript.groovy",
 				code);
 			try {
@@ -280,6 +282,7 @@ final class TypedAST {
 		finally {
 			try {
 				gcl.close();
+				transforms.close();
 			}
 			catch (final IOException exc) {
 				// NB: Nothing to clean up, then.

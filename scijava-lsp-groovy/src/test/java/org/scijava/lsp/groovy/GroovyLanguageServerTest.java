@@ -51,6 +51,7 @@ import javax.script.ScriptContext;
 import javax.script.ScriptEngine;
 import javax.script.SimpleScriptContext;
 
+import org.codehaus.groovy.control.CompilerConfiguration;
 import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.junit.jupiter.api.*;
@@ -275,6 +276,75 @@ public class GroovyLanguageServerTest {
 		}
 		finally {
 			GrapeAccess.swap(original);
+		}
+	}
+
+	/**
+	 * Analyzing a script must not run its code, as {@code @ASTTest} would. But
+	 * Groovy's other transformations must still run, even beside it.
+	 */
+	@Test
+	public void testAnalysisRunsOnlySafeTransformations() throws Exception {
+		final String closure = "{ System.setProperty('scijava.astTest', 'ran') }";
+
+		final String plain = "import groovy.transform.ASTTest\n" +
+			"@ASTTest(value=" + closure + ")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(plain);
+
+		final String aliased = "import groovy.transform.ASTTest as T\n" +
+			"@T(value=" + closure + ")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(aliased);
+
+		final String qualifiedName = "@groovy.transform.ASTTest(value=" + closure +
+			")\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(qualifiedName);
+
+		// Within another annotation, which the compiler replaces with it.
+		final String collected = "import groovy.transform.*\n" +
+			"@ASTTest(value=" + closure + ")\n" +
+			"@AnnotationCollector\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(collected);
+
+		// Beside @ASTTest, members made by other transformations are completed.
+		final String blocked = "@groovy.transform.ASTTest(value={ 1 })\n" +
+			"def f() { 1 }\n";
+
+		final String singleton = blocked +
+			"@Singleton class A {}\n" +
+			"A.getInst";
+		assertTrue(complete(singleton).contains("getInstance"), singleton);
+
+		final String delegate = blocked +
+			"class A { @Delegate List l = [] }\n" +
+			"new A().isEm";
+		assertTrue(complete(delegate).contains("isEmpty"), delegate);
+
+		final String bindable = blocked +
+			"@groovy.beans.Bindable class A { int x }\n" +
+			"new A().addProp";
+		assertTrue(complete(bindable).contains("addPropertyChangeListener"),
+			bindable);
+
+		final String field = blocked +
+			"@groovy.transform.Field String s = 'a'\n" +
+			"s.toUpp";
+		assertTrue(complete(field).contains("toUpperCase"), field);
+	}
+
+	/** Transformations not known to be safe are replaced by one doing nothing. */
+	@Test
+	public void testTransformLoaderAllowlist() throws Exception {
+		try (final TransformLoader loader = new TransformLoader(getClass()
+			.getClassLoader(), new CompilerConfiguration()))
+		{
+			assertEquals(TransformLoader.NoOp.class, loader.loadClass(
+				"groovy.grape.GrabAnnotationTransformation"));
 		}
 	}
 
@@ -1051,6 +1121,21 @@ public class GroovyLanguageServerTest {
 			LanguageServerService.class);
 		return env.live().map(live -> new ScriptSession(servers, TEST_LANGUAGE,
 			live)).orElseGet(() -> new ScriptSession(servers, TEST_LANGUAGE));
+	}
+
+	/**
+	 * Asserts that analyzing the code finds no problems, and does not set the
+	 * system property {@code scijava.astTest}, which the code would if run.
+	 */
+	private static void assertDoesNotRun(final String code) throws Exception {
+		System.clearProperty("scijava.astTest");
+		try {
+			assertEquals(Collections.emptyList(), problems(code), code);
+			assertNull(System.getProperty("scijava.astTest"), code);
+		}
+		finally {
+			System.clearProperty("scijava.astTest");
+		}
 	}
 
 	/** The problems found in a script, e.g. {@code Error@0:4-6 message}. */
