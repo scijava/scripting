@@ -285,7 +285,7 @@ public class GroovyLanguageServerTest {
 	 */
 	@Test
 	public void testAnalysisRunsOnlySafeTransformations() throws Exception {
-		final String closure = "{ System.setProperty('scijava.astTest', 'ran') }";
+		final String closure = "{ System.setProperty('scijava.scriptRan', 'ran') }";
 
 		final String plain = "import groovy.transform.ASTTest\n" +
 			"@ASTTest(value=" + closure + ")\n" +
@@ -335,6 +335,40 @@ public class GroovyLanguageServerTest {
 			"@groovy.transform.Field String s = 'a'\n" +
 			"s.toUpp";
 		assertTrue(complete(field).contains("toUpperCase"), field);
+	}
+
+	/**
+	 * Groovy evaluates some annotations' arguments while compiling. Analyzing a
+	 * script must not run code within them.
+	 */
+	@Test
+	public void testAnalysisDoesNotRunAnnotationArguments() throws Exception {
+		final String call = "System.setProperty('scijava.scriptRan', 'ran')";
+
+		final String mode = "import groovy.transform.*\n" +
+			"@AnnotationCollector(mode=" + call + ")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(mode);
+
+		final String processor = "import groovy.transform.*\n" +
+			"@AnnotationCollector(processor=" + call + ")\n" +
+			"@interface Foo {}\n" +
+			"@Foo\n" +
+			"def f() { 1 }\n";
+		assertDoesNotRun(processor);
+
+		final String strategy = "def f(@DelegatesTo(value=String, strategy=" +
+			call + ".length()) Closure c) { 1 }\n" +
+			"f { length() }\n";
+		assertDoesNotRun(strategy);
+
+		// Plain arguments still work, e.g. to complete members of the delegate.
+		final String plain = "def f(@DelegatesTo(value=String, " +
+			"strategy=Closure.DELEGATE_FIRST) Closure c) { 1 }\n" +
+			"f { delegate.toUpp";
+		assertTrue(complete(plain).contains("toUpperCase"), plain);
 	}
 
 	/** Transformations not known to be safe are replaced by one doing nothing. */
@@ -1125,16 +1159,16 @@ public class GroovyLanguageServerTest {
 
 	/**
 	 * Asserts that analyzing the code finds no problems, and does not set the
-	 * system property {@code scijava.astTest}, which the code would if run.
+	 * system property {@code scijava.scriptRan}, which the code would if run.
 	 */
 	private static void assertDoesNotRun(final String code) throws Exception {
-		System.clearProperty("scijava.astTest");
+		System.clearProperty("scijava.scriptRan");
 		try {
 			assertEquals(Collections.emptyList(), problems(code), code);
-			assertNull(System.getProperty("scijava.astTest"), code);
+			assertNull(System.getProperty("scijava.scriptRan"), code);
 		}
 		finally {
-			System.clearProperty("scijava.astTest");
+			System.clearProperty("scijava.scriptRan");
 		}
 	}
 

@@ -63,6 +63,7 @@ import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.Variable;
+import org.codehaus.groovy.ast.expr.AnnotationConstantExpression;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
@@ -256,13 +257,15 @@ final class TypedAST {
 		try {
 			final CompilationUnit unit = new CompilationUnit(config, null, gcl,
 				transforms);
+			unit.addPhaseOperation(TypedAST::dropUnsafeArguments,
+				Phases.CONVERSION);
 			final SourceUnit source = unit.addSource("CompletionScript.groovy",
 				code);
 			try {
 				// Parse, resolve names and canonicalize; stop before bytecode.
 				unit.compile(Phases.CANONICALIZATION);
 			}
-			catch (final RuntimeException | LinkageError exc) {
+			catch (final RuntimeException | LinkageError | AssertionError exc) {
 				// NB: Compilation errors are expected. Use what we have.
 			}
 			final ModuleNode module = source.getAST();
@@ -288,6 +291,44 @@ final class TypedAST {
 				// NB: Nothing to clean up, then.
 			}
 		}
+	}
+
+	/**
+	 * Drops the arguments of annotations that could run code: Groovy evaluates
+	 * some while compiling, e.g. the {@code strategy} of {@code @DelegatesTo}.
+	 */
+	private static void dropUnsafeArguments(final SourceUnit source) {
+		final ClassCodeVisitorSupport dropper = new ClassCodeVisitorSupport() {
+
+			@Override
+			protected SourceUnit getSourceUnit() {
+				return source;
+			}
+
+			@Override
+			protected void visitAnnotation(final AnnotationNode node) {
+				node.getMembers().values().removeIf(v -> !isPlain(v));
+			}
+		};
+		source.getAST().getClasses().forEach(dropper::visitClass);
+	}
+
+	/** True iff evaluating an annotation's argument runs no code of the script. */
+	private static boolean isPlain(final Expression e) {
+		// Nested values, e.g. [String, Integer], Closure.DELEGATE_FIRST or @Foo(1).
+		if (e instanceof ListExpression) return ((ListExpression) e)
+			.getExpressions().stream().allMatch(TypedAST::isPlain);
+		if (e instanceof PropertyExpression) return isPlain(
+			((PropertyExpression) e).getObjectExpression());
+		if (e instanceof AnnotationConstantExpression) {
+			final Object nested = ((AnnotationConstantExpression) e).getValue();
+			return ((AnnotationNode) nested).getMembers().values().stream().allMatch(
+				TypedAST::isPlain);
+		}
+		// NB: Classes are still variables here, as names are not yet resolved.
+		// Closures are not called: only @ASTTest does, which does not run.
+		return e instanceof ConstantExpression || e instanceof VariableExpression ||
+			e instanceof ClassExpression || e instanceof ClosureExpression;
 	}
 
 	/**
