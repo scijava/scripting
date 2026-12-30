@@ -724,7 +724,7 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	}
 
 	/**
-	 * Get the language by filename extension.
+	 * Sets the language of the editor pane given a filename.
 	 *
 	 * @param name the filename.
 	 * @see #setLanguage(ScriptLanguage)
@@ -734,12 +734,23 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 		setLanguageByFileName(name, true);
 	}
 
-	/** Sets the language from the extension. The file is renamed only if asked */
+	/**
+	 * Sets the language given a filename. The file is renamed only if asked.
+	 */
 	private void setLanguageByFileName(final String name, final boolean renameFile) {
-		final ScriptLanguage language = scriptService.getLanguageByExtension(FileUtils
-			.getExtension(name));
+		final ScriptLanguage language = detectLanguage(name);
 		setLanguage(language, false, renameFile && language != null);
 		if (language == null) guessSyntaxStyle(name);
+	}
+
+	/** Detects the language for a filename. */
+	private ScriptLanguage detectLanguage(final String name) {
+		final String declared = ScriptLanguageHeader.parse(getText());
+		if (declared != null) {
+			final ScriptLanguage language = ScriptLanguageHeader.find(scriptService, declared);
+			if (language != null) return language;
+		}
+		return scriptService.getLanguageByExtension(FileUtils.getExtension(name));
 	}
 
 	/** Not executable: highlight only, and keep the file name as is */
@@ -749,13 +760,12 @@ public class EditorPane extends RSyntaxTextArea implements DocumentListener {
 	}
 
 	/**
-	 * Makes the language match the file name without renaming the file. A cheap
+	 * Makes the language match the header or file name without renaming the file. A cheap
 	 * no-op if it already does (e.g., on tab switches)
 	 */
 	void syncLanguageWithFileName() {
 		final String name = getFileName();
-		final ScriptLanguage language = scriptService.getLanguageByExtension(FileUtils
-			.getExtension(name));
+		final ScriptLanguage language = detectLanguage(name);
 		if (language != currentLanguage) setLanguageByFileName(name, false);
 		else if (language == null) guessSyntaxStyle(name);
 	}
